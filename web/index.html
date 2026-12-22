@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Agent world</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #17120e; color: #f6efe6; font: 18px/1.45 system-ui, "Segoe UI", sans-serif; }
+#world { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; display: block; }
+#world:active { cursor: grabbing; }
+.panel { position: fixed; background: rgba(28, 21, 16, .92); border: 1px solid #5b4736; border-radius: 10px; }
+#stats { top: 14px; right: 14px; padding: 10px 18px; text-align: right; font-variant-numeric: tabular-nums; }
+#stats div { font-size: 26px; font-weight: 650; line-height: 1.3; }
+#controls { top: 14px; left: 14px; padding: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; max-width: calc(100vw - 250px); }
+button, input, select { font: inherit; color: inherit; background: #3a2c21; border: 1px solid #7a614b; border-radius: 7px; padding: 6px 14px; min-height: 40px; }
+button { cursor: pointer; } button:hover { background: #4d3b2d; }
+button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-visible { outline: 3px solid #ffd27a; outline-offset: 1px; }
+#play { background: #2f6b3c; border-color: #58a56a; min-width: 92px; }
+#limit { width: 90px; }
+#side { right: 14px; top: 124px; bottom: 14px; width: 370px; display: flex; flex-direction: column; overflow: hidden; }
+#side h2 { font-size: 18px; margin: 0; } #side header { padding: 12px 14px; border-bottom: 1px solid #5b4736; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+#log { margin: 0; padding: 6px 14px 14px; overflow-y: auto; flex: 1; list-style: none; }
+#log li { padding: 8px 0; border-bottom: 1px solid #3b2d22; overflow-wrap: anywhere; }
+#log small { color: #c9b6a2; font-size: 15px; display: block; }
+#message { left: 50%; bottom: 20px; transform: translateX(-50%); padding: 12px 20px; max-width: min(700px, 90vw); background: #6b2323; border-color: #c46a6a; overflow-wrap: anywhere; }
+#message:empty { display: none; }
+@media (max-width: 800px) { #side { top: auto; left: 14px; width: auto; height: 34vh; } #controls { top: 104px; max-width: calc(100vw - 28px); } #message { bottom: calc(34vh + 26px); } }
+</style>
+</head>
+<body>
+<canvas id="world" tabindex="0" role="img" aria-label="Map of the world. Arrow keys move the view, plus and minus zoom, zero shows everything. What people say is listed as text under Heard and thought."></canvas>
+<div class="panel" id="controls">
+  <button id="play">Start</button>
+  <button id="out" aria-label="Zoom out">−</button>
+  <button id="in" aria-label="Zoom in">+</button>
+  <button id="fit">Show all</button>
+  <label>Stop at $ <input id="limit" type="number" min="0" step="1"></label>
+</div>
+<div class="panel" id="stats" aria-label="Turn and money spent"><div id="turn">Turn –</div><div id="money">$–</div></div>
+<section class="panel" id="side" aria-label="Heard and thought">
+  <header><h2 id="sideTitle">What is said</h2>
+    <select id="who" aria-label="Show one person"><option value="">Everyone</option></select></header>
+  <ul id="log"></ul>
+</section>
+<div class="panel" id="message" role="alert"></div>
+<script>
+const $ = id => document.getElementById(id), cv = $("world"), g = cv.getContext("2d");
+let S = null, turns = [], cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
+const HEAR = 10, MOVE_MS = 350;
+const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+let soil = null;
+function makeSoil(n) { // one pixel per square, scaled up without smoothing
+  soil = document.createElement("canvas"); soil.width = soil.height = n;
+  const c = soil.getContext("2d"), im = c.createImageData(n, n);
+  for (let y = 0, i = 0; y < n; y++) for (let x = 0; x < n; x++, i += 4) {
+    const k = .86 + .28 * noise(x, y); im.data[i] = 121 * k; im.data[i + 1] = 85 * k; im.data[i + 2] = 58 * k; im.data[i + 3] = 255; }
+  c.putImageData(im, 0, 0);
+}
+function free() { // the part of the window the panels don't cover
+  const r = innerWidth > 800; return { w: innerWidth - (r ? 398 : 0), h: innerHeight - (r ? 80 : innerHeight * .34 + 250), top: r ? 72 : 222 }; }
+function fit() { const f = free(); cam.z = Math.max(1, Math.min(f.w, f.h) / (S.size + 2));
+  cam.x = S.size / 2 + (innerWidth - f.w) / 2 / cam.z; cam.y = S.size / 2 + (innerHeight / 2 - f.top - f.h / 2) / cam.z; dirty = true; }
+const sx = x => (x - cam.x) * cam.z + innerWidth / 2, sy = y => (y - cam.y) * cam.z + innerHeight / 2;
+function zoom(f, px = innerWidth / 2, py = innerHeight / 2) {
+  const wx = (px - innerWidth / 2) / cam.z + cam.x, wy = (py - innerHeight / 2) / cam.z + cam.y;
+  cam.z = Math.min(160, Math.max(1, cam.z * f)); cam.x = wx - (px - innerWidth / 2) / cam.z; cam.y = wy - (py - innerHeight / 2) / cam.z; dirty = true; }
+function places() {
+  const now = turns.length ? turns.at(-1).pos : S.start, old = turns.length > 1 ? turns.at(-2).pos : S.start;
+  const t = Math.min(1, (performance.now() - moved) / MOVE_MS), e = t * (2 - t), out = {};
+  for (const n in now) out[n] = [old[n][0] + (now[n][0] - old[n][0]) * e + .5, old[n][1] + (now[n][1] - old[n][1]) * e + .5];
+  if (t < 1) dirty = true; return out; }
+function wrap(text, width) { const lines = []; let line = "";
+  for (const w of text.split(/\s+/)) { const next = line ? line + " " + w : w; if (g.measureText(next).width > width && line) { lines.push(line); line = w; } else line = next; }
+  lines.push(line); if (lines.length > 4) { lines.length = 4; lines[3] += " …"; } return lines; }
+function draw() {
+  requestAnimationFrame(draw); if (!S || !dirty) return; dirty = false;
+  const r = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  if (cv.width !== Math.round(W * r) || cv.height !== Math.round(H * r)) { cv.width = Math.round(W * r); cv.height = Math.round(H * r); }
+  g.setTransform(r, 0, 0, r, 0, 0); g.fillStyle = "#17120e"; g.fillRect(0, 0, W, H);
+  g.imageSmoothingEnabled = false; g.drawImage(soil, sx(0), sy(0), S.size * cam.z, S.size * cam.z);
+  if (cam.z >= 14) { g.strokeStyle = "rgba(0,0,0,.28)"; g.lineWidth = 1; g.beginPath();
+    for (let i = Math.max(0, Math.floor(cam.x - W / 2 / cam.z)); i <= Math.min(S.size, cam.x + W / 2 / cam.z); i++) { g.moveTo(sx(i), Math.max(0, sy(0))); g.lineTo(sx(i), Math.min(H, sy(S.size))); }
+    for (let i = Math.max(0, Math.floor(cam.y - H / 2 / cam.z)); i <= Math.min(S.size, cam.y + H / 2 / cam.z); i++) { g.moveTo(Math.max(0, sx(0)), sy(i)); g.lineTo(Math.min(W, sx(S.size)), sy(i)); }
+    g.stroke(); }
+  const at = places(), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4);
+  if (sel && at[sel]) { const [x, y] = at[sel]; g.strokeStyle = "rgba(255,210,122,.8)"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.arc(sx(x), sy(y), HEAR * cam.z, 0, 7); g.stroke(); g.setLineDash([]);
+    g.strokeRect(sx(Math.floor(x) - 1), sy(Math.floor(y) - 1), 3 * cam.z, 3 * cam.z); }
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]); g.fillStyle = `hsl(${hue(n)} 75% 62%)`; g.strokeStyle = n === sel ? "#ffd27a" : "#1a120b"; g.lineWidth = n === sel ? 4 : 2;
+    g.beginPath(); g.arc(x, y, size, 0, 7); g.fill(); g.stroke(); }
+  g.font = "15px system-ui, sans-serif";
+  for (const n in at) { const a = acts[n]; if (!a || a.tool !== "say") continue; const x = sx(at[n][0]), y = sy(at[n][1]) - size - 8;
+    if (cam.z < 7 && n !== sel) { g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - 13, y - 16, 26, 16, 6); g.fill(); g.fillStyle = "#24180f"; g.fillText("…", x, y - 11); continue; }
+    const lines = wrap(a.text, 220), w = Math.max(...lines.map(l => g.measureText(l).width)) + 20, h = lines.length * 20 + 12;
+    g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - w / 2, y - h, w, h, 9); g.fill(); g.fillStyle = "#24180f"; lines.forEach((l, i) => g.fillText(l, x, y - h + 16 + i * 20)); }
+  g.font = "600 15px system-ui, sans-serif"; g.lineWidth = 4; // names last, so no bubble hides them
+  for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]) + size + 12; g.strokeStyle = "rgba(20,14,9,.85)"; g.strokeText(n, x, y); g.fillStyle = "#fff"; g.fillText(n, x, y); }
+}
+function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
+  const what = a.tool === "say" ? `${n}: “${a.text}”` : a.tool === "move" ? `${n} ${a.ok ? "moved" : "was blocked moving"} ${a.direction}` : `${n} stood still`;
+  sm.textContent = `Turn ${t.turn}` + (a.tool === "say" ? `, heard by ${a.heard_by}` : ""); li.append(sm, what);
+  if (one && a.thought) { const th = document.createElement("small"); th.textContent = "Thought: " + a.thought; li.append(th); } return li; }
+function addLog(ts, reset) { const log = $("log"), one = $("who").value; if (reset) log.replaceChildren();
+  for (const t of ts) for (const n in t.acts) if (one ? n === one : t.acts[n].tool === "say") log.prepend(entry(t, n));
+  while (log.children.length > 400) log.lastChild.remove(); }
+function select(n) { $("who").value = n; $("sideTitle").textContent = n ? "Acts and thoughts" : "What is said"; addLog(turns, true); dirty = true; }
+async function poll() {
+  let wait = 500;
+  try {
+    const s = await (await fetch("/api/state?since=" + turns.length)).json();
+    if (!S) { S = s; makeSoil(s.size); for (const n of Object.keys(s.start).sort()) $("who").add(new Option(n, n)); }
+    S = s; if (!fitted) { fit(); fitted = true; }
+    if (s.turns.length) { turns.push(...s.turns); moved = performance.now(); addLog(s.turns); dirty = true; if (s.turns.length === 200) wait = 0; }
+    $("turn").textContent = "Turn " + s.turn; $("money").textContent = "$" + s.money.toFixed(2);
+    $("play").textContent = s.running ? "Pause" : "Start"; if (!limitTouched) $("limit").value = s.limit;
+    if ($("message").textContent !== (s.error || "")) $("message").textContent = s.error || "";
+  } catch { if ($("message").textContent !== "No contact with the world server.") $("message").textContent = "No contact with the world server."; wait = 2000; }
+  setTimeout(poll, wait); }
+const send = b => fetch("/api/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+$("play").onclick = () => { const go = !S.running; S.running = go; $("play").textContent = go ? "Pause" : "Start"; send({ do: go ? "play" : "pause" }); };
+$("limit").oninput = () => { limitTouched = true; };
+$("limit").onchange = async e => { if (e.target.value !== "") await send({ limit: +e.target.value }); limitTouched = false; };
+$("in").onclick = () => zoom(1.5); $("out").onclick = () => zoom(1 / 1.5); $("fit").onclick = fit; $("who").onchange = e => select(e.target.value);
+cv.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * (e.deltaMode ? .05 : .0015)), e.clientX, e.clientY); }, { passive: false });
+const ptr = new Map(); let travel = 0;
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); if (ptr.size === 1) travel = 0; };
+cv.onpointermove = e => { const p = ptr.get(e.pointerId); if (!p) return; const q = [e.clientX, e.clientY], o = [...ptr].find(([id]) => id !== e.pointerId)?.[1];
+  if (o) { zoom(Math.hypot(q[0] - o[0], q[1] - o[1]) / Math.max(1, Math.hypot(p[0] - o[0], p[1] - o[1])), o[0], o[1]); travel = 99; }
+  else { cam.x -= (q[0] - p[0]) / cam.z; cam.y -= (q[1] - p[1]) / cam.z; travel += Math.hypot(q[0] - p[0], q[1] - p[1]); }
+  ptr.set(e.pointerId, q); dirty = true; };
+cv.onpointerup = e => { ptr.delete(e.pointerId); if (travel > 5 || !S) return; const at = places(); let best = "", d = Math.max(16, cam.z * .6);
+  for (const n in at) { const k = Math.hypot(sx(at[n][0]) - e.clientX, sy(at[n][1]) - e.clientY); if (k < d) { d = k; best = n; } } select(best); };
+cv.onpointercancel = e => ptr.delete(e.pointerId);
+cv.onkeydown = e => { const s = 60 / cam.z, k = { ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, -s], ArrowDown: [0, s] }[e.key];
+  if (k) { cam.x += k[0]; cam.y += k[1]; dirty = true; } else if (e.key === "+") zoom(1.3); else if (e.key === "-") zoom(1 / 1.3); else if (e.key === "0") fit(); else return; e.preventDefault(); };
+addEventListener("resize", () => { dirty = true; }); poll(); draw();
+</script>
+</body>
+</html>
