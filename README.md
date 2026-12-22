@@ -1,11 +1,13 @@
 # Agent world
 
-A turn-based sandbox where every person is its own Claude Opus 5.6, called through OpenRouter.
-Version 1: 25 people spread out on a flat 100 x 100 grid of dirt, one square = one meter.
+A turn-based sandbox where every person is its own Claude Sonnet 5.6, called through OpenRouter.
+Version 2 (version 1, without food and with Opus 5.6, is git tag `v1`): 25 people spread out on a flat 100 x 100 grid of dirt, one square = one meter.
 
-- **Tools:** `move` (up, down, left, right) and `say` (heard within 10 m). One call per turn, all at once.
+- **Tools:** `move`, `whisper` (the 8 squares around), `say` (10 m), `shout` (30 m), `wait`. One call per turn, all at once.
 - **What an agent gets:** a short system prompt, then its own conversation. Each tool result is JSON with
-  turn, ok, position, the 3 x 3 grid around it and what it heard. Nothing is ever removed or rewritten.
+  turn, ok, food, position, the 3 x 3 grid around it and what it heard. Nothing is ever removed or rewritten.
+- **Food:** everyone starts with 100. Moving or shouting costs 2, anything else (a blocked move too) costs 1.
+  A food square gives 20, lies in one of 10 clusters and never comes back. At 0 the person is gone for good.
 - **No goal is given.**
 
 ## Run

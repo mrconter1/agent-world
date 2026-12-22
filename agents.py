@@ -1,4 +1,4 @@
-"""One agent = one conversation that only ever grows. Opus 5.6 through OpenRouter."""
+"""One agent = one conversation that only ever grows. Sonnet 5.6 through OpenRouter."""
 
 import asyncio
 import json
@@ -7,28 +7,38 @@ import random
 
 import aiohttp
 
+from world import FOOD_VALUE, SPEECH_M
+
 URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = "anthropic/claude-opus-5.6"
+MODEL = "anthropic/claude-sonnet-5.6"
 KEY_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
              os.path.join(os.path.expanduser("~"), "Repos", "realtime-game-bench", ".env")]
 
 SYSTEM = ("You are {name}. You are in a flat world of one meter squares, together with other people. "
           "They have the same tools as you. Each turn everyone makes exactly one tool call, "
-          "and all calls happen at the same time.")
+          "and all calls happen at the same time.\n\n"
+          "You have food, and every turn uses some: moving or shouting costs 2, anything else costs 1. "
+          f"Walking onto a square with food gives you {FOOD_VALUE}. The food in the world is limited, "
+          "lies in clusters and never grows back. "
+          "If your food reaches 0, you stop existing permanently.")
 
 
-def _tool(name, description, prop, schema):
+def _tool(name, description, prop=None, schema=None):
     return {"type": "function", "function": {
         "name": name, "description": description,
-        "parameters": {"type": "object", "properties": {prop: schema},
-                       "required": [prop], "additionalProperties": False}}}
+        "parameters": {"type": "object", "properties": {prop: schema} if prop else {},
+                       "required": [prop] if prop else [], "additionalProperties": False}}}
 
 
 TOOLS = [
     _tool("move", "Move one square. Blocked if someone is standing there or the world ends.",
           "direction", {"type": "string", "enum": ["up", "down", "left", "right"]}),
-    _tool("say", "Say something out loud. Everyone within 10 meters hears it and knows it was you.",
+    _tool("whisper", "Whisper. Only people in the eight squares around you hear it.", "text", {"type": "string"}),
+    _tool("say", f"Say something. Everyone within {SPEECH_M['say']} meters hears it and knows it was you.",
           "text", {"type": "string"}),
+    _tool("shout", f"Shout. Everyone within {SPEECH_M['shout']} meters hears it and knows it was you.",
+          "text", {"type": "string"}),
+    _tool("wait", "Stand still and do nothing."),
 ]
 
 
@@ -50,7 +60,7 @@ def load_key():
 
 
 def first_messages(name, obs):
-    return [{"role": "system", "content": SYSTEM.format(name=name)},
+    return [{"role": "system", "content": SYSTEM.replace("{name}", name)},
             {"role": "user", "content": json.dumps(obs, ensure_ascii=False)}]
 
 
@@ -66,8 +76,10 @@ def parse_action(message):
             break
         if fn.get("name") == "move" and args.get("direction") in ("up", "down", "left", "right"):
             return {"tool": "move", "direction": args["direction"]}
-        if fn.get("name") == "say" and isinstance(args.get("text"), str) and args["text"].strip():
-            return {"tool": "say", "text": args["text"]}
+        if fn.get("name") in SPEECH_M and isinstance(args.get("text"), str) and args["text"].strip():
+            return {"tool": fn["name"], "text": args["text"]}
+        if fn.get("name") == "wait":
+            return {"tool": "wait"}
         break
     return {"tool": None}
 
@@ -151,7 +163,7 @@ class FakeBrain:
         await asyncio.sleep(self.delay)
         self.n += 1
         if self.rng.random() < 0.25:
-            name, args = "say", {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}
+            name, args = self.rng.choice(["whisper", "say", "shout"]), {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}
         else:
             name, args = "move", {"direction": self.rng.choice(["up", "down", "left", "right"])}
         return ({"role": "assistant", "content": None, "reasoning": "Random choice.", "tool_calls": [

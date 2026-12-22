@@ -13,6 +13,8 @@ import time
 from agents import AgentError, first_messages, next_messages, parse_action
 from world import World
 
+RULES = 2  # raise when the tools or rules change: an old conversation can't go on under new ones
+
 
 def _append(path, *rows):
     with open(path, "a", encoding="utf-8") as f:
@@ -36,6 +38,8 @@ class Sim:
         if os.path.exists(meta_path):
             with open(meta_path, encoding="utf-8") as f:
                 meta = json.load(f)
+            if meta.get("rules", 1) != RULES:
+                raise SystemExit(f"That run used version {meta.get('rules', 1)} of the rules: git checkout v{meta.get('rules', 1)}")
             if meta["model"] != brain.model:
                 raise SystemExit(f"That run was made with {meta['model']}, not {brain.model}")
             size, agents, seed = meta["size"], meta["agents"], meta["seed"]
@@ -43,7 +47,7 @@ class Sim:
             self.turns = _read(self._p("turns.jsonl"))
             self.history = {}
             done = len(self.turns)
-            for n in self.world.pos:
+            for n in list(self.world.pos):
                 rows = _read(self._p("history", n + ".jsonl"))
                 # Each row belongs to a turn; drop rows of a turn that never finished.
                 good = [r for r in rows if r["turn"] <= done]
@@ -54,6 +58,8 @@ class Sim:
             if self.turns:
                 self.world.pos = {n: tuple(p) for n, p in self.turns[-1]["pos"].items()}
                 self.world.turn = done + 1
+                self.world.food.update(self.turns[-1]["food"])
+                self.world.squares -= {tuple(p) for t in self.turns for p in t["eaten"]}
         else:
             os.makedirs(self._p("history"), exist_ok=True)
             self.world = World(size, agents, seed)
@@ -62,9 +68,10 @@ class Sim:
             for n, ms in self.history.items():
                 _append(self._p("history", n + ".jsonl"), *({"turn": 0, "message": m} for m in ms))
             with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump({"model": brain.model, "effort": brain.effort, "size": size, "agents": agents,
+                json.dump({"rules": RULES, "model": brain.model, "effort": brain.effort, "size": size, "agents": agents,
                            "seed": seed, "start": self.world.pos}, f, ensure_ascii=False, indent=1)
-        self.start = dict(World(size, agents, seed).pos)
+        fresh = World(size, agents, seed)
+        self.start, self.start_squares = dict(fresh.pos), sorted(fresh.squares)
         self.money = sum(c["cost"] for c in _read(self._p("calls.jsonl")))
 
     def _p(self, *parts):
@@ -78,6 +85,8 @@ class Sim:
 
     async def step(self):
         """One turn. If some call fails, the paid answers are kept and only the rest is asked again."""
+        if not self.world.pos:
+            raise AgentError("Everyone is gone.")
         todo = [n for n in self.world.pos if n not in self.pending]
         results = await asyncio.gather(*(self._decide(n) for n in todo), return_exceptions=True)
         faults = [(n, r) for n, r in zip(todo, results) if isinstance(r, BaseException)]
@@ -89,13 +98,18 @@ class Sim:
                              f"{faults[0][0]}: {faults[0][1]}")
         turn, answers = self.world.turn, self.pending
         actions = {n: parse_action(m) for n, m in answers.items()}
+        before = set(self.world.squares)
         results = self.world.step(actions)
         for n, m in answers.items():
-            new = next_messages(m, self.world.observe(n, results[n]))
+            obs = ({"turn": self.world.turn, "food": 0} if results[n]["gone"]
+                   else self.world.observe(n, results[n]))
+            new = next_messages(m, obs)
             self.history[n] += new
             _append(self._p("history", n + ".jsonl"), *({"turn": turn, "message": x} for x in new))
-        row = {"turn": turn, "pos": dict(self.world.pos), "money": self.money, "acts": {
-            n: {**actions[n], "ok": results[n]["ok"], "heard_by": 0,
+        row = {"turn": turn, "pos": dict(self.world.pos), "money": self.money,
+               "food": dict(self.world.food), "eaten": sorted(before - self.world.squares),
+               "gone": [n for n in results if results[n]["gone"]], "acts": {
+            n: {**actions[n], "ok": results[n]["ok"], "ate": results[n]["ate"], "heard_by": 0,
                 "thought": answers[n].get("reasoning") or answers[n].get("content") or ""} for n in answers}}
         for n in results:
             for h in results[n]["heard"]:
@@ -128,4 +142,4 @@ class Sim:
     def snapshot(self, since=0):
         return {"size": self.world.size, "model": self.brain.model, "turn": self.world.turn,
                 "money": self.money, "limit": self.limit, "running": self.running, "error": self.error,
-                "start": self.start, "turns": self.turns[since:since + 200]}
+                "start": self.start, "squares": self.start_squares, "turns": self.turns[since:since + 200]}

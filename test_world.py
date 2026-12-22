@@ -16,7 +16,7 @@ def mv(d):
 class WorldTest(unittest.TestCase):
     def world(self, **pos):
         w = World(100, 1)
-        w.pos = dict(pos)
+        w.pos, w.food, w.squares = dict(pos), {n: 100 for n in pos}, set()
         return w
 
     def test_start_is_spread_out_and_unique(self):
@@ -52,6 +52,27 @@ class WorldTest(unittest.TestCase):
                          [["edge"] * 3, ["edge", "A", "B"], ["edge", "dirt", "dirt"]])
 
 
+    def test_whisper_say_shout_ranges(self):
+        for how, heard in (("whisper", "B"), ("say", "BC"), ("shout", "BCD")):
+            w = self.world(A=(0, 0), B=(1, 1), C=(0, 10), D=(30, 0), E=(31, 0))
+            r = w.step({"A": {"tool": how, "text": "x"}})
+            self.assertEqual("".join(n for n in "BCDE" if r[n]["heard"]), heard)
+
+    def test_food_costs_eating_and_death(self):
+        w = self.world(A=(0, 0), B=(5, 5), C=(9, 9), D=(20, 20), E=(30, 30))
+        w.squares = {(1, 0), (31, 30)}
+        w.food.update(D=2, E=1)
+        r = w.step({"A": mv("right"), "B": mv("right"), "C": {"tool": "wait"}, "D": mv("up"), "E": mv("right")})
+        self.assertEqual(w.food, {"A": 118, "B": 98, "C": 99, "D": 0, "E": 19})
+        self.assertTrue(r["D"]["gone"] and "D" not in w.pos and "E" in w.pos and not w.squares)
+        self.assertFalse(self.world(A=(0, 0)).step({"A": mv("up")})["A"]["ok"])
+
+    def test_food_lies_in_clusters_off_people(self):
+        w = World(100, 25)
+        self.assertGreater(len(w.squares), 150)
+        self.assertFalse(w.squares & set(w.pos.values()))
+
+
 class SimTest(unittest.IsolatedAsyncioTestCase):
     async def test_history_only_grows_and_run_resumes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -62,6 +83,19 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.dumps(s.history["Anna"])[:len(before) - 1], before[:-1])
             r = Sim(FakeBrain(), d)
             self.assertEqual((r.history, r.world.pos, r.world.turn), (s.history, s.world.pos, 3))
+            self.assertEqual((r.world.food, r.world.squares), (s.world.food, s.world.squares))
+
+    async def test_world_runs_until_everyone_is_gone_and_resumes(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sim(FakeBrain(delay=0), d, size=20, agents=4)
+            for f in s.world.food:
+                s.world.food[f] = 6
+            s.world.squares = set(list(s.world.squares)[:2])
+            with self.assertRaisesRegex(AgentError, "Everyone is gone"):
+                for _ in range(200):
+                    await s.step()
+            self.assertEqual(sum(len(t["gone"]) for t in s.turns), 4)
+            self.assertEqual(Sim(FakeBrain(), d).world.pos, {})
 
     async def test_failed_call_keeps_paid_answers(self):
         class Flaky(FakeBrain):
