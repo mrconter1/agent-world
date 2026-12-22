@@ -17,7 +17,7 @@ SEED_EVERY, SEEDS, SEED_M = 40, 3, 2  # a ripe plant's seeds; it withers with th
 TAKES_ROOT = .5  # the share of seeds that can grow at all; without it food would cover the world
 SLOTS, STACK = 5, 10  # each slot holds a stack of one kind
 ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "plant": 2, "give": 1, "trade": 1, "hit": 4,
-          "have_child": 40, "sleep": 0, "wait": .5, "whisper": 0, "say": 0, "shout": 0}
+          "have_child": 40, "sleep": 0, "wait": 1, "whisper": 0, "say": 0, "shout": 0}
 HIT_DAMAGE = 15
 SLEEP_GIVES = 1  # per turn
 OFFER_TURNS = 3  # how many turns later an offer can still be accepted
@@ -25,7 +25,7 @@ CHILD_ENERGY, PARENT_NEEDS, MAX_PEOPLE = 50, 50, 50
 MAX_AGE, START_AGES = 250, 100  # the first people start at different ages, from 0 to this
 START_AREA = 100  # everyone starts inside this many meters around the middle
 # How much lies on every 100 x 100 meters
-FOOD_CLUSTERS, FOOD_ALONE, STONE_RIDGES, STONE_CLUSTERS, STONE_ALONE = 5, 40, 7, 3, 60
+FOOD_CLUSTERS, FOOD_ALONE, STONE_RIDGES, STONE_CLUSTERS, STONE_ALONE = 2.5, 20, 7, 3, 60
 
 
 NAMES = ["Anna", "Erik", "Maja", "Oskar", "Lina", "Hugo", "Sara", "Viktor", "Elsa", "Nils",

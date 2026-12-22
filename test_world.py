@@ -3,6 +3,7 @@ import json
 import math
 import tempfile
 import unittest
+from unittest import mock
 
 from agents import AgentError, FakeBrain, history_line, parse_action
 from claude_code import parse_output
@@ -80,7 +81,7 @@ class WorldTest(unittest.TestCase):
     def test_talking_is_free(self):
         w = self.world(A=(5, 5))
         w.step({"A": do(voice=("shout", "x"))})
-        self.assertEqual(w.energy["A"], 99.5)
+        self.assertEqual(w.energy["A"], 99)
 
     def test_whisper_say_shout_ranges(self):
         for how, heard in (("whisper", "B"), ("say", "BC"), ("shout", "BCD")):
@@ -187,16 +188,16 @@ class WorldTest(unittest.TestCase):
         w = self.world(A=(50, 50), B=(51, 50), C=(57, 50))
         w.energy["A"], w.ground = 50, {(50, 53): "ripe_food"}
         self.assertFalse(w.step({"A": do("sleep")})["A"]["ok"])
-        self.assertEqual(w.energy["A"], 49.5)
+        self.assertEqual(w.energy["A"], 49)
         w.turn = 81
         self.assertEqual((w.observe("A")["morning_in"], [p["name"] for p in w.observe("A")["you_see"]["people"]],
                           "ripe_food" in w.observe("A")["you_see"]), (20, ["B"], False))
         w.step({"A": do("sleep"), "B": do("sleep")})
         r = w.step({"A": mv("up"), "C": do(voice=("shout", "x"))})  # asleep: doesn't move, doesn't hear
-        self.assertEqual((w.pos["A"], w.energy["A"], r["A"]["heard"], w.asleep), ((50, 50), 51.5, [], {"A", "B"}))
+        self.assertEqual((w.pos["A"], w.energy["A"], r["A"]["heard"], w.asleep), ((50, 50), 51, [], {"A", "B"}))
         w.asleep.discard("B")
         r = w.step({"B": do("hit", direction="left")})
-        self.assertEqual((r["A"]["saw"], w.asleep, w.energy["A"]), (["B hit you"], set(), 37.5))
+        self.assertEqual((r["A"]["saw"], w.asleep, w.energy["A"]), (["B hit you"], set(), 37))
         w.step({"A": do("sleep")})
         while w.turn < 101:
             self.assertEqual(w.asleep, {"A"})
@@ -208,7 +209,7 @@ class WorldTest(unittest.TestCase):
         w.named = 25
         w.step({"A": do("have_child", direction="right")})
         r = w.step({"B": do("have_child", direction="left")})
-        self.assertEqual((w.energy["A"], w.energy["B"], w.energy["Alva"]), (59, 59.5, 50))
+        self.assertEqual((w.energy["A"], w.energy["B"], w.energy["Alva"]), (58, 59, 50))
         self.assertEqual((w.parents, w.age("Alva"), r["A"]["saw"]), ({"Alva": ["B", "A"]}, 0, ["Alva was born, child of B and you"]))
         self.assertEqual(len(set(w.pos.values())), 3)
         w.energy["A"] = 49
@@ -234,7 +235,7 @@ class WorldTest(unittest.TestCase):
     def test_ground_is_mixed_and_off_people(self):
         w = World()
         kinds = list(w.ground.values())
-        self.assertTrue(500 < len(kinds) - kinds.count("stone") < 900 and 1200 < kinds.count("stone") < 4500, (kinds.count("ripe_food"), kinds.count("stone")))
+        self.assertTrue(250 < len(kinds) - kinds.count("stone") < 450 and 1200 < kinds.count("stone") < 4500, (kinds.count("ripe_food"), kinds.count("stone")))
         self.assertFalse(w.ground.keys() & set(w.pos.values()))
 
 
@@ -264,6 +265,7 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(len(t["gone"]) for t in s.turns), len(s.world.born))
             self.assertEqual(Sim(FakeBrain(), d).world.pos, {})
 
+    @mock.patch.dict("world.ENERGY", wait=.5)  # nobody eats here, and they must live until the night
     async def test_family_at_night_resumes(self):
         with tempfile.TemporaryDirectory() as d:
             class Parents(FakeBrain):

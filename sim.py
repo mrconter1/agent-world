@@ -15,7 +15,7 @@ from agents import AgentError, build_prompt, history_line, parse_action
 from world import DAY, NIGHT, SEE_DAY, SEE_NIGHT, STACK, World
 
 NEWS = "News: from now on you can farm. Ripe plants give seeds when picked, and plant puts them in the ground. The wiki has the details."
-RULES = 6  # raise when the tools or rules change: an old conversation can't go on under new ones
+RULES = 7  # raise when the tools or rules change: an old conversation can't go on under new ones
 
 
 def _append(path, *rows):
