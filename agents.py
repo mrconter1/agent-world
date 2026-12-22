@@ -18,8 +18,7 @@ SYSTEM = ("You are {name}. You are in a flat world of one meter squares, togethe
           "They have the same tools as you. Each turn everyone makes exactly one tool call, "
           "and all calls happen at the same time.\n\n"
           "You have food, and every turn uses some: moving or shouting costs 2, anything else costs 1. "
-          f"Walking onto a square with food gives you {FOOD_VALUE}. The food in the world is limited, "
-          "lies in clusters and never grows back. "
+          f"Walking onto a square with food gives you {FOOD_VALUE}. "
           "If your food reaches 0, you stop existing permanently.")
 
 
@@ -109,7 +108,7 @@ class OpenRouterBrain:
         self.model, self.effort, self.key = model, effort, load_key()
         self.session = None
 
-    async def think(self, messages):
+    async def think(self, messages, name):
         if self.session is None:
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=180), connector=aiohttp.TCPConnector(limit=100))
@@ -147,6 +146,12 @@ class OpenRouterBrain:
                 break
         raise AgentError(error)
 
+    def status(self):
+        return ""
+
+    def blocked(self):
+        return None
+
     async def close(self):
         if self.session:
             await self.session.close()
@@ -159,17 +164,23 @@ class FakeBrain:
     def __init__(self, seed=0, delay=0.05):
         self.rng, self.delay, self.n = random.Random(seed), delay, 0
 
-    async def think(self, messages):
+    async def think(self, messages, name):
         await asyncio.sleep(self.delay)
         self.n += 1
         if self.rng.random() < 0.25:
-            name, args = self.rng.choice(["whisper", "say", "shout"]), {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}
+            tool, args = self.rng.choice(["whisper", "say", "shout"]), {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}
         else:
-            name, args = "move", {"direction": self.rng.choice(["up", "down", "left", "right"])}
+            tool, args = "move", {"direction": self.rng.choice(["up", "down", "left", "right"])}
         return ({"role": "assistant", "content": None, "reasoning": "Random choice.", "tool_calls": [
             {"id": f"fake_{self.n}", "type": "function",
-             "function": {"name": name, "arguments": json.dumps(args)}}]},
+             "function": {"name": tool, "arguments": json.dumps(args)}}]},
             {"cost": 0, "in": 0, "cached": 0, "out": 0, "finish": "tool_calls"})
+
+    def status(self):
+        return "Test mode"
+
+    def blocked(self):
+        return None
 
     async def close(self):
         pass

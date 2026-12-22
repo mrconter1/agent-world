@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from agents import AgentError, FakeBrain, next_messages, parse_action
+from claude_code import parse_output
 from sim import Sim
 from world import World
 
@@ -101,11 +102,11 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
         class Flaky(FakeBrain):
             calls = 0
 
-            async def think(self, messages):
+            async def think(self, messages, name):
                 self.calls += 1
                 if self.calls == 3:
                     raise AgentError("down")
-                m, u = await super().think(messages)
+                m, u = await super().think(messages, name)
                 return m, {**u, "cost": 1}
         with tempfile.TemporaryDirectory() as d:
             b = Flaky(delay=0)
@@ -116,6 +117,19 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             await s.step()
             self.assertEqual((s.world.turn, s.money, b.calls), (2, 25, 26))
             self.assertEqual(Sim(FakeBrain(), d).money, 25)
+
+    def test_claude_code_output(self):
+        lines = [json.dumps(e) for e in (
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__world__shout", "input": {"text": "hej"}}]}},
+            {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": .5}}}},
+            {"type": "result", "subtype": "error_max_turns", "is_error": True, "usage": {
+                "input_tokens": 0, "cache_read_input_tokens": 1000000, "output_tokens": 100000}})]
+        m, u, week, error = parse_output(lines, "claude-sonnet-5-6")
+        self.assertEqual((parse_action(m), m["reasoning"], week, error), ({"tool": "shout", "text": "hej"}, "hm", .5, None))
+        self.assertAlmostEqual(u["cost"], 1.1)
+        self.assertIsNotNone(parse_output([], "x")[3])
 
     def test_text_only_answer_stands_still(self):
         m = {"role": "assistant", "content": "hm"}

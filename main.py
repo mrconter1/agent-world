@@ -1,4 +1,4 @@
-"""python main.py [--test] [--resume runs/<folder>]   then open http://127.0.0.1:8797"""
+"""python main.py [--plan | --test] [--resume runs/<folder>]   then open http://127.0.0.1:8797"""
 
 import argparse
 import asyncio
@@ -8,6 +8,7 @@ import time
 from aiohttp import web
 
 from agents import MODEL, FakeBrain, OpenRouterBrain
+from claude_code import ClaudeCodeBrain, mcp
 from sim import Sim
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,14 +40,21 @@ def build_app(sim):
         await sim.brain.close()
 
     app = web.Application()
-    app.add_routes([web.get("/", page), web.get("/api/state", state), web.post("/api/control", control)])
+    app.add_routes([web.get("/", page), web.get("/api/state", state), web.post("/api/control", control),
+                    web.post("/mcp", mcp)])
     app.cleanup_ctx.append(background)
     return app
 
 
 async def make(args):
-    brain = FakeBrain() if args.test else OpenRouterBrain(args.model, args.effort)
     folder = args.resume or os.path.join(HERE, "runs", time.strftime("%Y%m%d-%H%M%S") + ("-test" if args.test else ""))
+    if args.test:
+        brain = FakeBrain()
+    elif args.plan:
+        brain = ClaudeCodeBrain(folder, args.port, args.model or "claude-sonnet-5-6", args.effort,
+                                args.parallel, args.week_stop / 100)
+    else:
+        brain = OpenRouterBrain(args.model or MODEL, args.effort)
     sim = Sim(brain, folder, args.size, args.agents, args.seed, args.limit)
     if args.play:
         sim.play()
@@ -59,10 +67,13 @@ if __name__ == "__main__":
     p.add_argument("--agents", type=int, default=25)
     p.add_argument("--size", type=int, default=100)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--model", default=MODEL)
+    p.add_argument("--model")
     p.add_argument("--effort", default="low")
     p.add_argument("--limit", type=float, default=5.0, help="pause when this many dollars are spent")
     p.add_argument("--port", type=int, default=8797)
+    p.add_argument("--plan", action="store_true", help="run the agents as Claude Code on the Claude plan")
+    p.add_argument("--parallel", type=int, default=3, help="with --plan: Claude Code processes at once")
+    p.add_argument("--week-stop", type=float, default=80, help="with --plan: pause at this percent of the weekly limit")
     p.add_argument("--test", action="store_true", help="free random agents, no model calls")
     p.add_argument("--play", action="store_true", help="start at once instead of waiting for Start")
     p.add_argument("--resume", help="continue a saved run folder")

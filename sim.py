@@ -78,7 +78,7 @@ class Sim:
         return os.path.join(self.folder, *parts)
 
     async def _decide(self, name):
-        message, usage = await self.brain.think(self.history[name])
+        message, usage = await self.brain.think(self.history[name], name)
         self.money += usage["cost"]
         _append(self._p("calls.jsonl"), {"turn": self.world.turn, "agent": name, "time": time.time(), **usage})
         self.pending[name] = message
@@ -124,6 +124,9 @@ class Sim:
             if self.money >= self.limit:
                 self.pause(f"Money limit of ${self.limit:.2f} reached.")
                 continue
+            if self.brain.blocked():
+                self.pause(self.brain.blocked())
+                continue
             try:
                 await self.step()
             except AgentError as e:
@@ -140,6 +143,7 @@ class Sim:
         self.wake.clear()
 
     def snapshot(self, since=0):
-        return {"size": self.world.size, "model": self.brain.model, "turn": self.world.turn,
+        return {"size": self.world.size, "model": self.brain.model, "status": self.brain.status(),
+                "decided": sorted(self.pending), "turn": self.world.turn,
                 "money": self.money, "limit": self.limit, "running": self.running, "error": self.error,
                 "start": self.start, "squares": self.start_squares, "turns": self.turns[since:since + 200]}
