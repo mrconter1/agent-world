@@ -1,7 +1,7 @@
 """Runs turns and saves everything. A run folder holds:
   meta.json            settings
   turns.jsonl          one line per finished turn: positions, actions, thoughts
-  calls.jsonl          one line per paid model call; the money counter is its sum
+  calls.jsonl          one line per paid model call with the whole answer; the money counter is its sum
   history/<name>.jsonl one line per lived turn, exactly as it stands in that person's prompt
 """
 
@@ -11,7 +11,7 @@ import os
 import time
 
 from agents import AgentError, build_prompt, history_line, parse_action
-from world import STACK, World
+from world import DAY, NIGHT, SEE_DAY, SEE_NIGHT, STACK, World
 
 RULES = 6  # raise when the tools or rules change: an old conversation can't go on under new ones
 
@@ -94,7 +94,7 @@ class Sim:
     async def _decide(self, name):
         message, usage = await self.brain.think(self.prompt(name), name)
         self.money += usage["cost"]
-        _append(self._p("calls.jsonl"), {"turn": self.world.turn, "agent": name, "time": time.time(), **usage})
+        _append(self._p("calls.jsonl"), {"turn": self.world.turn, "agent": name, "time": time.time(), **usage, "answer": message})
         self.pending[name] = message
 
     async def step(self):
@@ -168,5 +168,5 @@ class Sim:
         return {"size": self.world.size, "model": self.brain.model, "status": self.brain.status(),
                 "decided": sorted(self.pending), "turn": self.world.turn,
                 "money": self.money, "limit": self.limit, "running": self.running, "error": self.error,
-                "sight": self.world.sight(), "night": self.world.is_night(), "asleep": sorted(self.world.asleep), "stack": STACK, "start": self.start,
+                "days": {"day": DAY, "night": NIGHT, "see_day": SEE_DAY, "see_night": SEE_NIGHT}, "night": self.world.is_night(), "asleep": sorted(self.world.asleep), "stack": STACK, "start": self.start,
                 **({} if since else {"ground": self.start_ground}), "turns": self.turns[since:since + 200]}

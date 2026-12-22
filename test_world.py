@@ -221,6 +221,7 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             s = Sim(FakeBrain(), d)
             await s.step()
             before = s.prompt("Anna")[:-1]
+            self.assertIn("# Wiki", before[0]["text"])
             for _ in range(6):
                 await s.step()
             after = s.prompt("Anna")
@@ -260,7 +261,7 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
                 await s.step()
             self.assertEqual(len(s.world.pos), 4)
             child = list(s.world.parents)[0]
-            self.assertIn("You are the child of", s.prompt(child)[-1]["text"])
+            self.assertIn("You are the child of", s.prompt(child)[0]["text"])
             self.assertEqual((s.turns[-1]["asleep"], s.turns[-1]["acts"]), (sorted(s.world.pos), {}))
             self.assertEqual(vars(Sim(Parents(), d).world), vars(s.world))
 

@@ -1,5 +1,5 @@
-"""One person = one prompt, rebuilt every turn: the whole history first, then the tools, the
-wiki, who they are, and the situation now. Only the history grows, and it is never rewritten."""
+"""One person = one prompt, rebuilt every turn: the tools, the wiki and who they are,
+then the whole history, then the situation now. Only the history grows, and it is never rewritten."""
 
 import asyncio
 import json
@@ -17,7 +17,7 @@ MODEL = "anthropic/claude-sonnet-5.6"
 KEY_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
              os.path.join(os.path.expanduser("~"), "Repos", "realtime-game-bench", ".env")]
 
-# Claude needs some system text, and it always comes first. The real rules are in WIKI and WHO, below the history.
+# Claude needs some system text, and it always comes first. The real rules are in WIKI and WHO, first in the message.
 SYSTEM = "Choose your actions for this turn by calling the tools."
 
 WHO = f"""You are {{name}}, one of the people in the world that the wiki describes.{{birth}} You live for at most \
@@ -151,16 +151,15 @@ def history_line(now, action):
 
 
 def build_prompt(name, lines, now, birth=""):
-    """The user message, as blocks. The cache mark sits on the last history block, so next turn
-    reads everything up to there from the cache."""
-    blocks = [{"type": "text", "text": "# History" if lines else "# History\nNothing yet."}]
-    blocks += [{"type": "text", "text": line} for line in lines]
-    blocks[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+    """The user message, as blocks. Everything above the last cache mark stays the same from turn to turn, so
+    next turn reads it from the cache: first the fixed text, then the history, which only grows."""
     tools = "\n".join(f'"{kind}": [\n' + ",\n".join("  " + _json(t) for t in ts) + "\n]"
                       for kind, ts in TOOL_LIST.items())
     who = WHO.replace("{name}", name).replace("{birth}", birth)
-    blocks.append({"type": "text", "text": f"# Tools\n{tools}\n\n# Wiki\n{WIKI}\n\n# Who you are\n{who}"
-                                           f"\n\n# Now\n{_json(now)}"})
+    blocks = [{"type": "text", "text": f"# Tools\n{tools}\n\n# Wiki\n{WIKI}\n\n# Who you are\n{who}\n\n# History"}]
+    blocks += [{"type": "text", "text": line} for line in lines]
+    blocks[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+    blocks.append({"type": "text", "text": ("" if lines else "Nothing yet.\n\n") + f"# Now\n{_json(now)}"})
     return blocks
 
 
