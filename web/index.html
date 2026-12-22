@@ -50,6 +50,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-vi
 const $ = id => document.getElementById(id), cv = $("world"), g = cv.getContext("2d");
 let S = null, turns = [], cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
 const HEAR = { whisper: 1, say: 10, shout: 30 }, SLOTS = 5, MOVE_MS = 350;
+const FOOD = { small_food: ["#4f8f3a", .34], half_grown_food: ["#a9c94a", .26], ripe_food: ["#ffb52e", .18] }; // color, and how far in from the edge of the square
 const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 let decided = "", soil = null, ground = new Map();
@@ -71,9 +72,9 @@ function zoom(f, px = innerWidth / 2, py = innerHeight / 2) {
   const wx = (px - innerWidth / 2) / cam.z + cam.x, wy = (py - innerHeight / 2) / cam.z + cam.y;
   cam.z = Math.min(160, Math.max(1, cam.z * f)); cam.x = wx - (px - innerWidth / 2) / cam.z; cam.y = wy - (py - innerHeight / 2) / cam.z; dirty = true; }
 function places() {
-  const now = turns.length ? turns.at(-1).pos : S.start, old = turns.length > 1 ? turns.at(-2).pos : S.start;
+  const now = turns.length ? turns.at(-1).pos : S.start, before = turns.length > 1 ? turns.at(-2).pos : S.start;
   const t = Math.min(1, (performance.now() - moved) / MOVE_MS), e = t * (2 - t), out = {};
-  for (const n in now) out[n] = [old[n][0] + (now[n][0] - old[n][0]) * e + .5, old[n][1] + (now[n][1] - old[n][1]) * e + .5];
+  for (const n in now) { const old = { [n]: before[n] || now[n] }; out[n] = [old[n][0] + (now[n][0] - old[n][0]) * e + .5, old[n][1] + (now[n][1] - old[n][1]) * e + .5]; }
   if (t < 1) dirty = true; return out; }
 function wrap(text, width) { const lines = []; let line = "";
   for (const w of text.split(/\s+/)) { const next = line ? line + " " + w : w; if (g.measureText(next).width > width && line) { lines.push(line); line = w; } else line = next; }
@@ -93,14 +94,15 @@ function draw() {
     g.stroke(); }
   for (const [k, what] of ground) { const [x, y] = k.split(",").map(Number), px = sx(x), py = sy(y), z = cam.z; if (px < -z || py < -z || px > W || py > H) continue;
     if (what === "stone") { g.fillStyle = "#8d9198"; g.fillRect(px, py, z + .5, z + .5); if (z >= 10) { g.fillStyle = "#b3b7bd"; g.fillRect(px, py, z, z * .16); g.fillStyle = "#62666d"; g.fillRect(px, py + z * .84, z, z * .16); } }
-    else { const m = z * .18; g.fillStyle = "#8fd14f"; g.beginPath(); g.roundRect(px + m, py + m, z - 2 * m, z - 2 * m, z * .2); g.fill(); if (z >= 10) { g.strokeStyle = "#2c4a14"; g.lineWidth = 1; g.stroke(); } } }
-  const at = places(), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4);
+    else { const [color, inset] = FOOD[what] || ["#8fd14f", .18], m = z * inset; g.fillStyle = color; g.beginPath(); g.roundRect(px + m, py + m, z - 2 * m, z - 2 * m, z * .2); g.fill(); if (z >= 10) { g.strokeStyle = "#2c4a14"; g.lineWidth = 1; g.stroke(); } } }
+  if (S.night) { g.fillStyle = "rgba(8,14,48,.5)"; g.fillRect(sx(0), sy(0), S.size * cam.z, S.size * cam.z); }
+  const at = places(), last = turns.at(-1) || {}, asleep = new Set(S.asleep), hit = new Set(last.hit), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4);
   if (sel && at[sel]) { const [x, y] = at[sel]; g.strokeStyle = "rgba(255,210,122,.8)"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.arc(sx(x), sy(y), (HEAR[acts[sel]?.voice?.tool] > 1 ? HEAR[acts[sel].voice.tool] : 10) * cam.z, 0, 7); g.stroke(); g.setLineDash([]);
-    if (S.sight) { g.beginPath(); g.arc(sx(x), sy(y), S.sight * cam.z, 0, 7); g.stroke(); } // how far food and stone are visible
-    else g.strokeRect(sx(Math.floor(x) - 3), sy(Math.floor(y) - 3), 7 * cam.z, 7 * cam.z); } // a version 4 world
+    g.strokeStyle = "rgba(255,255,255,.55)"; for (const m of S.sight) { g.beginPath(); g.arc(sx(x), sy(y), m * cam.z, 0, 7); g.stroke(); } } // dashed: hearing; white: sight, for people and for things
   const ready = new Set(S.decided); g.textAlign = "center"; g.textBaseline = "middle";
   for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]); g.fillStyle = `hsl(${hue(n)} 75% 62%)`; g.strokeStyle = n === sel ? "#ffd27a" : "#1a120b"; g.lineWidth = n === sel ? 4 : 2;
     g.beginPath(); g.arc(x, y, size, 0, 7); g.fill(); g.stroke();
+    if (hit.has(n)) { g.strokeStyle = "#ff3b2f"; g.lineWidth = 5; g.beginPath(); g.arc(x, y, size + 6, 0, 7); g.stroke(); } // was hit last turn
     if (ready.has(n)) { g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.arc(x, y, size + 3, 0, 7); g.stroke(); } } // has decided this turn
   g.font = "15px system-ui, sans-serif"; // a bubble is written out only where it covers nobody; otherwise a small mark
   const taken = Object.keys(at).map(n => { const x = sx(at[n][0]), y = sy(at[n][1]); return [x - boxW(n) / 2, y - size - BOX - 7, x + boxW(n) / 2, y + size + 3]; });
@@ -118,24 +120,25 @@ function draw() {
   for (const n in at) { const x = sx(at[n][0]), w = boxW(n), t = sy(at[n][1]) - size - BOX - 5, e = left(n), low = e <= 25;
     g.fillStyle = "rgba(24,17,12,.92)"; g.strokeStyle = n === sel ? "#ffd27a" : low ? "#e5654f" : "#7a614b"; g.lineWidth = n === sel ? 2.5 : 1.2;
     g.beginPath(); g.roundRect(x - w / 2, t, w, BOX, 6); g.fill(); g.stroke();
-    g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(`${n} ${e}`, x, t + 11);
+    g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(asleep.has(n) ? `${n} z z z` : `${n} ${e}`, x, t + 11);
     g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 21, w - 12, 5);
     g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5);
-    const b = turns.length ? turns.at(-1).bag[n] : { food: 0, stone: 0 }; // what they carry, one slot each
-    const K = S.stack || 1, slots = [...["food", "stone"].flatMap(w => Array.from({ length: Math.ceil(b[w] / K) }, (_, i) => [w, Math.min(1, (b[w] - i * K) / K)]))]; // [kind, how full]
+    const b = last.bag?.[n] || {}, K = S.stack, slots = ["ripe_food", "half_grown_food", "small_food", "stone"].flatMap(w => Array.from({ length: Math.ceil((b[w] || 0) / K) }, (_, i) => [w, Math.min(1, (b[w] - i * K) / K)])); // what they carry: [kind, how full]
     for (let i = 0; i < SLOTS; i++) { const X = x - 29 + i * 12; g.fillStyle = "#4a382b"; g.fillRect(X, t + 29, 9, 8);
-      if (slots[i]) { const h = Math.max(2, Math.round(8 * slots[i][1])); g.fillStyle = slots[i][0] === "food" ? "#8fd14f" : "#b3b7bd"; g.fillRect(X, t + 37 - h, 9, h); } } }
+      if (slots[i]) { const h = Math.max(2, Math.round(8 * slots[i][1])); g.fillStyle = FOOD[slots[i][0]]?.[0] || "#b3b7bd"; g.fillRect(X, t + 37 - h, 9, h); } } }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
   const v = a.voice, b = a.body, said = v ? `${n}${v.tool === "say" ? "" : v.tool === "shout" ? " shouted" : " whispered"}: “${v.text}”` : "";
-  const verb = { move: ["moved", "was blocked moving"], pick_up: ["picked up food", "found no food to pick up"], break: ["broke stone", "could not break stone"], eat: ["ate", "had nothing to eat"], place: ["placed a stone", "could not place a stone"], give: ["gave " + b.item, "could not give " + b.item], wait: ["stood still", ""] }[b.tool][a.ok ? 0 : 1];
-  const did = `${n} ${verb} ${b.direction || ""}`.trim();
+  const it = k => (k || "").replaceAll("_", " "), way = b.direction || "";
+  const did = `${n} ` + (({ move: [`moved ${way}`, `was blocked moving ${way}`], pick_up: ["picked up food", "found no food to pick up"], break: ["broke stone", "could not break stone"], eat: [`ate ${it(b.item)}`, "had nothing to eat"], place: ["placed a stone", "could not place a stone"],
+    give: [`gave ${b.amount} ${it(b.item)}`, `could not give ${it(b.item)}`], trade: [`${a.done ? "traded" : "offered"} ${b.give_amount} ${it(b.give_item)} for ${b.get_amount} ${it(b.get_item)}`, "could not trade"], hit: [`hit ${way}`, "hit at nothing"],
+    have_child: [a.done ? "had a child" : "offered to have a child", "could not have a child"], sleep: ["went to sleep", "could not sleep in the day"], wait: ["stood still", ""] })[b.tool] || [b.tool, b.tool + " failed"])[a.ok ? 0 : 1];
   const what = one ? [said, did].filter(Boolean).join(" ") : said;
-  sm.textContent = `Turn ${t.turn}` + (speech(a) ? `, heard by ${a.heard_by}` : "") + (one ? `, energy ${t.energy[n]}` : ""); li.append(sm, what);
+  sm.textContent = `Turn ${t.turn}` + (speech(a) ? `, heard by ${a.heard_by}` : "") + (one ? `, energy ${t.energy[n]}, age ${t.age[n] ?? "250"}` : ""); li.append(sm, what);
   if (one && a.thought) { const th = document.createElement("small"); th.textContent = "Thought: " + a.thought; li.append(th); } return li; }
 function addLog(ts, reset) { const log = $("log"), one = $("who").value; if (reset) log.replaceChildren();
   for (const t of ts) { for (const n in t.acts) if (one ? n === one : speech(t.acts[n])) log.prepend(entry(t, n));
-    for (const n of t.gone) if (!one || n === one) { const li = document.createElement("li"); li.textContent = `Turn ${t.turn}: ${n} ran out of energy and is gone.`; li.style.color = "#ff9b8a"; log.prepend(li); } }
+    for (const e of t.events) if (!one || e.split(/[ ,]/).includes(one)) { const li = document.createElement("li"); li.textContent = `Turn ${t.turn}: ${e.replace(/(\w+)_(food|grown_food)/g, m => m.replaceAll("_", " "))}.`; li.style.color = / died | hit /.test(e) ? "#ff9b8a" : "#a8e07a"; log.prepend(li); } }
   while (log.children.length > 400) log.lastChild.remove(); }
 function select(n) { $("who").value = n; $("sideTitle").textContent = n ? "Acts and thoughts" : "What is said"; addLog(turns, true); dirty = true; }
 async function poll() {
@@ -144,9 +147,9 @@ async function poll() {
     const s = await (await fetch("/api/state?since=" + turns.length)).json();
     if (!S) { S = s; makeSoil(s.size); for (const [x, y, w] of s.ground) ground.set(x + "," + y, w); for (const n of Object.keys(s.start).sort()) $("who").add(new Option(n, n)); }
     S = s; if (!fitted) { fit(Math.min(S.size + 2, 116)); fitted = true; }
-    if (s.turns.length) { turns.push(...s.turns); for (const t of s.turns) for (const [x, y, w] of t.changes) w === "dirt" ? ground.delete(x + "," + y) : ground.set(x + "," + y, w); moved = performance.now(); addLog(s.turns); dirty = true; if (s.turns.length === 200) wait = 0; }
-    $("turn").textContent = "Turn " + s.turn; $("alive").textContent = `${Object.keys(turns.length ? turns.at(-1).pos : s.start).length} alive, ${[...ground.values()].filter(w => w === "food").length} food on the ground`; $("money").textContent = (s.model.startsWith("claude-code/") ? "≈ $" : "$") + s.money.toFixed(2); $("status").textContent = s.status;
-    const all = Object.keys(turns.length ? turns.at(-1).pos : s.start).length, done = s.decided.length; $("bar").max = all || 1; $("bar").value = done;
+    if (s.turns.length) { turns.push(...s.turns); for (const t of s.turns) for (const [x, y, w] of t.changes) w === "dirt" ? ground.delete(x + "," + y) : ground.set(x + "," + y, w); moved = performance.now(); for (const n of Object.keys(s.turns.at(-1).pos)) if (![...$("who").options].some(o => o.value === n)) $("who").add(new Option(n, n)); addLog(s.turns); dirty = true; if (s.turns.length === 200) wait = 0; }
+    $("turn").textContent = "Turn " + s.turn + (s.night ? ", night" : ", day"); $("alive").textContent = `${Object.keys(turns.length ? turns.at(-1).pos : s.start).length} alive, ${[...ground.values()].filter(w => w !== "stone").length} food on the ground`; $("money").textContent = (s.model.startsWith("claude-code/") ? "≈ $" : "$") + s.money.toFixed(2); $("status").textContent = s.status;
+    const all = Object.keys(turns.length ? turns.at(-1).pos : s.start).length - s.asleep.length, done = s.decided.length; $("bar").max = all || 1; $("bar").value = done;
     $("stepText").textContent = `${done} of ${all} decided`; if (String(s.decided) !== decided) { decided = String(s.decided); dirty = true; }
     $("play").textContent = s.running ? "Pause" : "Start"; if (!limitTouched) $("limit").value = s.limit;
     if ($("message").textContent !== (s.error || "")) $("message").textContent = s.error || "";

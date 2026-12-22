@@ -1,4 +1,4 @@
-"""The world itself: positions, simultaneous moves, sight and hearing. No LLM, no I/O."""
+"""The world itself. No LLM, no I/O. The same seed and the same actions always give the same world."""
 
 import math
 import random
@@ -6,12 +6,22 @@ import random
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 REACH = {"here": (0, 0), **DIRECTIONS}
 SPEECH_M = {"whisper": 1, "say": 10, "shout": 30}  # how far each carries, in meters
-SEE_PEOPLE_M, SEE_GROUND_M = 30, 10  # how far people, and food and stone, are visible; stone blocks the view
+SEE_DAY, SEE_NIGHT = (30, 10), (5, 2)  # how far people, and food and stone, are visible; stone blocks the view
+DAY, NIGHT = 80, 20  # turns
 MAX_ENERGY = 100  # also what everyone starts with
-FOOD_ENERGY = 20
+FOOD = {"small_food": 5, "half_grown_food": 10, "ripe_food": 20}  # energy when eaten
+ITEMS = [*FOOD, "stone"]
+HALF_GROWN_AT, RIPE_AT = 30, 60  # a plant's age in turns
+SEED_EVERY, SEEDS, SEED_M = 40, 3, 2  # a ripe plant's seeds; it withers with the last one
+TAKES_ROOT = .5  # the share of seeds that can grow at all; without it food would cover the world
 SLOTS, STACK = 5, 10  # each slot holds a stack of one kind
-ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "give": 1, "wait": .5,
-          "whisper": 0, "say": 0, "shout": 0}
+ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "give": 1, "trade": 1, "hit": 4,
+          "have_child": 40, "sleep": 0, "wait": .5, "whisper": 0, "say": 0, "shout": 0}
+HIT_DAMAGE = 15
+SLEEP_GIVES = 1  # per turn
+OFFER_TURNS = 3  # how many turns later an offer can still be accepted
+CHILD_ENERGY, PARENT_NEEDS, MAX_PEOPLE = 50, 50, 50
+MAX_AGE, START_AGES = 250, 100  # the first people start at different ages, from 0 to this
 START_AREA = 100  # everyone starts inside this many meters around the middle
 # How much lies on every 100 x 100 meters
 FOOD_CLUSTERS, FOOD_ALONE, STONE_RIDGES, STONE_CLUSTERS, STONE_ALONE = 5, 40, 7, 3, 60
@@ -19,7 +29,12 @@ FOOD_CLUSTERS, FOOD_ALONE, STONE_RIDGES, STONE_CLUSTERS, STONE_ALONE = 5, 40, 7,
 
 NAMES = ["Anna", "Erik", "Maja", "Oskar", "Lina", "Hugo", "Sara", "Viktor", "Elsa", "Nils",
          "Ida", "Johan", "Freja", "Gustav", "Klara", "Axel", "Tove", "Björn", "Wilma", "Simon",
-         "Dagny", "Ylva", "Pontus", "Zelda", "Urban"]
+         "Dagny", "Ylva", "Pontus", "Zelda", "Urban",
+         "Alva", "Birk", "Cornelia", "Didrik", "Ebba", "Folke", "Greta", "Harald", "Iris", "Jonas",
+         "Kerstin", "Loke", "Märta", "Noel", "Olivia", "Per", "Rut", "Sixten", "Tilde", "Ulf",
+         "Vera", "William", "Agnes", "Bertil", "Cecilia", "David", "Edith", "Fabian", "Gunilla", "Henrik",
+         "Inga", "Jakob", "Karin", "Ludvig", "Moa", "Nora", "Otto", "Petra", "Ragnar", "Signe",
+         "Ture", "Una", "Vide", "Astrid", "Bo"]
 
 
 def make_names(n):
@@ -46,8 +61,13 @@ class World:
             y0, y1 = math.ceil(cy * cell), math.ceil((cy + 1) * cell) - 1
             self.pos[name] = (edge + rng.randint(x0, x1), edge + rng.randint(y0, y1))
         self.energy = {n: MAX_ENERGY for n in names}
-        self.bag = {n: {"food": 0, "stone": 0} for n in names}
-        self.ground = {}  # (x, y) -> "food" or "stone"; everything else is dirt
+        self.bag = {n: dict.fromkeys(ITEMS, 0) for n in names}
+        ages = [round(i * START_AGES / max(1, agents - 1)) for i in range(agents)]
+        rng.shuffle(ages)
+        self.born = {n: 1 - age for n, age in zip(names, ages)}  # the turn they were born
+        self.parents, self.offers, self.asleep, self.named = {}, {}, set(), agents
+        self.ground = {}  # (x, y) -> one of ITEMS; everything else is dirt
+        self.plants = {}  # (x, y) -> the turn it sprouted, for food that is still growing there
         self._scatter(random.Random(f"ground:{seed}"))
 
     def _scatter(self, rng):
@@ -56,6 +76,9 @@ class World:
         def put(p, what):
             if self.inside(p) and p not in people:
                 self.ground.setdefault(p, what)
+                if self.ground[p] == "food":
+                    self.plants[p] = 1 - rng.randrange(RIPE_AT + SEED_EVERY * SEEDS)
+                    self.ground[p] = self._stage(p)
 
         def spot():
             return rng.randrange(self.size), rng.randrange(self.size)
@@ -90,25 +113,54 @@ class World:
     def inside(self, p):
         return 0 <= p[0] < self.size and 0 <= p[1] < self.size
 
-    def has_room(self, name, item):
-        bag = {**self.bag[name], item: self.bag[name][item] + 1}
+    def _stage(self, p):
+        age = self.turn - self.plants[p]
+        return "ripe_food" if age >= RIPE_AT else "half_grown_food" if age >= HALF_GROWN_AT else "small_food"
+
+    def is_night(self):
+        return (self.turn - 1) % (DAY + NIGHT) >= DAY
+
+    def sight(self):
+        return SEE_NIGHT if self.is_night() else SEE_DAY
+
+    def age(self, name):
+        return self.turn - self.born[name]
+
+    @staticmethod
+    def fits(bag):
         return sum(math.ceil(count / STACK) for count in bag.values()) <= SLOTS
 
+    def _swap(self, a, b, gives, gets):
+        """a hands over gives and receives gets, each (item, amount) or None. All or nothing."""
+        x, y = dict(self.bag[a]), dict(self.bag[b])
+        for part, giver, taker in ((gives, x, y), (gets, y, x)):
+            if part:
+                giver[part[0]] -= part[1]
+                taker[part[0]] += part[1]
+        if min(*x.values(), *y.values()) < 0 or not self.fits(x) or not self.fits(y):
+            return False
+        self.bag[a], self.bag[b] = x, y
+        return True
+
     def step(self, actions):
-        """Resolve one turn. actions: name -> {"body": {"tool": ..., "direction"?, "item"?},
-        "voice": {"tool": "whisper"|"say"|"shout", "text": ...} or None}.
-        Returns name -> {"ok", "heard", "gone"}. Everything happens at once, resolved in this order:
-        speech (from where people stood), picking up and breaking, eating, giving, moving, placing.
-        When several want the same thing, one of them gets it at random. A failed action costs the same.
-        Whoever reaches 0 energy is removed, with what they carried."""
-        start, at = dict(self.pos), {p: n for n, p in self.pos.items()}
+        """Resolve one turn. actions: name -> {"body": {"tool": ..., other input}, "voice": {"tool", "text"} or None}.
+        Those asleep need no action. Returns name -> {"ok", "done", "heard", "saw", "gone"}, where done means that
+        an offer was accepted, and keeps this turn's events in self.events.
+        Everything happens at once, resolved in this order: speech (from where people stood), picking up and
+        breaking, eating, giving, trading, moving, having children, placing, hitting, energy and death, plants.
+        When several want the same thing, one of them gets it at random. A failed action costs the same."""
+        start, at, before = dict(self.pos), {p: n for n, p in self.pos.items()}, dict(self.ground)
         rng = random.Random(f"{self.seed}:{self.turn}")
         order = sorted(self.pos)
         rng.shuffle(order)
-        idle = {"body": {"tool": "wait"}, "voice": None}
-        acts = {n: actions.get(n) or idle for n in order}
-        ok = dict.fromkeys(order, False)
+        idle, sleep = {"body": {"tool": "wait"}, "voice": None}, {"body": {"tool": "sleep"}, "voice": None}
+        slept = set(self.asleep)
+        acts = {n: sleep if n in slept else actions.get(n) or idle for n in order}
+        ok, done = dict.fromkeys(order, False), dict.fromkeys(order, False)
+        cost = {n: ENERGY[acts[n]["body"]["tool"]] for n in order}
         stones = {p for p, what in self.ground.items() if what == "stone"}  # what blocks this turn
+        night, (far, _) = self.is_night(), self.sight()
+        self.events = []  # {"text": with {0} and {1} for the people in who, "who", "at"}
 
         def target(n):
             dx, dy = REACH[acts[n]["body"]["direction"]]
@@ -117,26 +169,78 @@ class World:
         def using(*tools):
             return [n for n in order if acts[n]["body"]["tool"] in tools]
 
+        def event(text, *who, at=None):
+            self.events.append({"text": text, "who": list(who), "at": [at] if at else [start[n] for n in who]})
+
+        def accepts(n, to, offer):
+            """True if to has offered n the same thing. Otherwise n's offer is left standing."""
+            theirs = self.offers.get(to)
+            if theirs and theirs["to"] == n and theirs["kind"] == offer["kind"] and \
+                    self.turn - theirs["turn"] <= OFFER_TURNS and theirs["gives"] == offer["gets"] and \
+                    theirs["gets"] == offer["gives"]:
+                return True
+            self.offers[n] = {**offer, "to": to, "turn": self.turn}
+            return False
+
         for n in using("wait"):
             ok[n] = True
+        for n in using("sleep"):
+            ok[n] = night
+            if not night:
+                cost[n] = ENERGY["wait"]
         for n in using("pick_up", "break"):
-            what = "food" if acts[n]["body"]["tool"] == "pick_up" else "stone"
-            if self.ground.get(target(n)) == what and self.has_room(n, what):
-                del self.ground[target(n)]
+            p = target(n)
+            what = self.ground.get(p)
+            right = what in FOOD if acts[n]["body"]["tool"] == "pick_up" else what == "stone"
+            if right and self.fits({**self.bag[n], what: self.bag[n][what] + 1}):
+                del self.ground[p]
+                self.plants.pop(p, None)
                 self.bag[n][what] += 1
                 ok[n] = True
         for n in using("eat"):
-            if self.bag[n]["food"]:
-                self.bag[n]["food"] -= 1
+            item = acts[n]["body"]["item"]
+            if self.bag[n][item]:
+                self.bag[n][item] -= 1
+                cost[n] -= FOOD[item]
                 ok[n] = True
         for n in using("give"):
-            to, item = at.get(target(n)), acts[n]["body"]["item"]
-            if to and self.bag[n][item] and self.has_room(to, item):
-                self.bag[n][item] -= 1
-                self.bag[to][item] += 1
+            to, b = at.get(target(n)), acts[n]["body"]
+            if to and self._swap(n, to, (b["item"], b["amount"]), None):
                 ok[n] = True
+                event(f"{{0}} gave {{1}} {b['amount']} {b['item']}", n, to)
+        for n in using("trade"):
+            to, b = at.get(target(n)), acts[n]["body"]
+            gives, gets = (b["give_item"], b["give_amount"]), (b["get_item"], b["get_amount"])
+            if to and self.bag[n][gives[0]] >= gives[1]:
+                ok[n] = True
+                if accepts(n, to, {"kind": "trade", "gives": gives, "gets": gets}):
+                    ok[n] = done[n] = self._swap(n, to, gives, gets)
+                    if done[n]:
+                        del self.offers[to]
+                        self.offers.pop(n, None)
+                        event(f"{{0}} traded {gives[1]} {gives[0]} for {gets[1]} {gets[0]} with {{1}}", n, to)
         for n in self._move({n: target(n) for n in using("move")}, start, at, stones):
             ok[n] = True
+        babies = []
+        for n in using("have_child"):
+            cost[n], to = ENERGY["wait"], at.get(target(n))
+            if not to or self.energy[n] < PARENT_NEEDS:
+                continue
+            ok[n] = True
+            if accepts(n, to, {"kind": "have_child", "gives": None, "gets": None}):
+                spot = self._free(start[n], 2, people=False)
+                ok[n] = done[n] = bool(spot) and self.energy[to] >= PARENT_NEEDS and len(self.pos) < MAX_PEOPLE
+                if done[n]:
+                    del self.offers[to]
+                    self.offers.pop(n, None)
+                    cost[n] = ENERGY["have_child"]
+                    cost[to] += ENERGY["have_child"]
+                    self.named += 1
+                    child = make_names(self.named)[-1]
+                    self.pos[child], self.energy[child], self.born[child] = spot, CHILD_ENERGY, self.turn + 1
+                    self.bag[child], self.parents[child] = dict.fromkeys(ITEMS, 0), [n, to]
+                    babies.append(child)
+                    event(f"{child} was born, child of {{0}} and {{1}}", n, to)
         standing = set(self.pos.values())
         for n in using("place"):
             p = target(n)
@@ -144,23 +248,76 @@ class World:
                 self.bag[n]["stone"] -= 1
                 self.ground[p] = "stone"
                 ok[n] = True
+        hit_by = {}
+        for n in using("hit"):
+            to = at.get(target(n))
+            if to:
+                ok[n] = True
+                hit_by.setdefault(to, []).append(n)
+                event("{0} hit {1}", n, to)
+
+        gone = {}
+        for n in order:
+            left = self.energy[n] - cost[n] + (SLEEP_GIVES if acts[n]["body"]["tool"] == "sleep" and ok[n] else 0)
+            after = left - HIT_DAMAGE * len(hit_by.get(n, ()))
+            self.energy[n] = min(MAX_ENERGY, max(0, after))
+            if after <= 0:
+                gone[n] = "of hunger" if left <= 0 else "from being hit"
+            elif self.age(n) + 1 >= MAX_AGE:
+                gone[n] = "of old age"
+        asleep = {n for n in using("sleep") if ok[n]}
+        self.asleep = {n for n in asleep if n not in hit_by and n not in gone}
+        for n in sorted(gone):
+            event(f"{{0}} died {gone[n]}", n, at=start[n])
+            p = self.pos.pop(n)
+            self.offers.pop(n, None)
+            for item, count in self.bag[n].items():  # what they carried lands on the ground
+                for _ in range(count):
+                    spot = self._free(p, 8, people=item != "stone", ground=False)
+                    if spot:
+                        self.ground[spot] = item
+            self.bag[n] = dict.fromkeys(ITEMS, 0)
 
         said = [(n, acts[n]["voice"]["tool"], acts[n]["voice"]["text"]) for n in sorted(order) if acts[n].get("voice")]
         out = {}
         for n in order:
-            body, voice = acts[n]["body"]["tool"], acts[n].get("voice")
-            left = self.energy[n] - ENERGY[body] - (ENERGY[voice["tool"]] if voice else 0)
-            if body == "eat" and ok[n]:
-                left += FOOD_ENERGY
-            self.energy[n] = min(MAX_ENERGY, max(0, left))
-            out[n] = {"ok": ok[n], "gone": self.energy[n] == 0, "heard": [
+            blind = n in asleep
+            out[n] = {"ok": ok[n], "done": done[n], "gone": n in gone, "heard": [
                 {"from": s, "how": how, "text": t} for s, how, t in said
-                if s != n and self.carries(how, start[s], start[n])]}
-        for n, r in out.items():
-            if r["gone"]:
-                del self.pos[n]
+                if not blind and s != n and self.carries(how, start[s], start[n])], "saw": [
+                e["text"].format(*("you" if w == n else w for w in e["who"])) for e in self.events
+                if (n in e["who"] and (not blind or n in hit_by)) or (not blind and any(
+                    math.dist(start[n], p) <= far and self.visible(start[n], p, before) for p in e["at"]))]}
+        self._grow(rng)
         self.turn += 1
+        for p in self.plants:
+            self.ground[p] = self._stage(p)
+        if not self.is_night():
+            self.asleep = set()
         return out
+
+    def _free(self, near, reach, people, ground=True):
+        """The closest square without stone. people: may someone stand there; ground: may food lie there."""
+        standing = () if people else set(self.pos.values())
+        x, y = near
+        for p in sorted(((x + dx, y + dy) for dx in range(-reach, reach + 1) for dy in range(-reach, reach + 1)),
+                        key=lambda p: (math.dist(near, p), p)):
+            if self.inside(p) and p not in standing and self.ground.get(p) != "stone" and (ground or p not in self.ground):
+                return p
+
+    def _grow(self, rng):
+        """Ripe plants drop seeds nearby. Half of those that land on plain dirt grow. The last seed ends the plant."""
+        standing = set(self.pos.values())
+        for p in sorted(self.plants):
+            ripe = self.turn + 1 - self.plants[p] - RIPE_AT
+            if ripe <= 0 or ripe % SEED_EVERY:
+                continue
+            q = p[0] + rng.randint(-SEED_M, SEED_M), p[1] + rng.randint(-SEED_M, SEED_M)
+            if rng.random() < TAKES_ROOT and self.inside(q) and q not in self.ground and q not in standing:
+                self.plants[q] = self.turn + 1
+                self.ground[q] = "small_food"
+            if ripe >= SEED_EVERY * SEEDS:
+                del self.plants[p], self.ground[p]
 
     def _move(self, moving, start, at, stones):
         """Moves everyone who can move and returns them. moving is in random order: the first one
@@ -191,28 +348,39 @@ class World:
             return max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 1
         return math.dist(a, b) <= SPEECH_M[how]
 
-    def visible(self, a, b):
+    def visible(self, a, b, ground=None):
         """True when no stone lies on the straight line between a and b. The same in both directions."""
         (x0, y0), (x1, y1) = sorted((a, b))
         steps = max(abs(x1 - x0), abs(y1 - y0))
-        return all(self.ground.get((math.floor(x0 + (x1 - x0) * i / steps + .5),
+        ground = self.ground if ground is None else ground
+        return all(ground.get((math.floor(x0 + (x1 - x0) * i / steps + .5),
                                     math.floor(y0 + (y1 - y0) * i / steps + .5))) != "stone" for i in range(1, steps))
 
-    def observe(self, name, heard=()):
+    def observe(self, name, heard=(), saw=()):
         """What one person gets to see: people, food and stone in view, nearest first."""
-        me = x, y = self.pos[name]
+        me, (far, r) = self.pos[name], self.sight()
+        x, y = me
         people = sorted((math.dist(me, p), n, p) for n, p in self.pos.items()
-                        if n != name and math.dist(me, p) <= SEE_PEOPLE_M and self.visible(me, p))
-        r, ground = SEE_GROUND_M, {"food": [], "stone": []}
+                        if n != name and math.dist(me, p) <= far and self.visible(me, p))
+        ground = {item: [] for item in reversed(ITEMS[:-1])} | {"stone": []}
         for p in sorted(((x + dx, y + dy) for dy in range(-r, r + 1) for dx in range(-r, r + 1)
                          if math.hypot(dx, dy) <= r), key=lambda p: (math.dist(me, p), p)):
             if p in self.ground and self.visible(me, p):
                 ground[self.ground[p]].append(list(p))
         last = self.size - 1
         ends = [f"{axis}={end}" for axis, c in (("x", x), ("y", y)) for end in (0, last) if abs(c - end) <= r]
-        energy = self.energy[name]
-        return {"turn": self.turn, "energy": int(energy) if energy == int(energy) else energy,
-                "max_energy": MAX_ENERGY, "position": {"x": x, "y": y}, "inventory": dict(self.bag[name]),
-                "you_see": {"people": [{"name": n, "x": p[0], "y": p[1]} for _, n, p in people],
-                            "food": ground["food"], "stone": ground["stone"],
-                            **({"world_ends_at": ends} if ends else {})}, "heard": list(heard)}
+        energy, cycle = self.energy[name], (self.turn - 1) % (DAY + NIGHT)
+        offers = [{"from": n, "offer": o["kind"], **({"you_get": f"{o['gives'][1]} {o['gives'][0]}",
+                                                     "you_give": f"{o['gets'][1]} {o['gets'][0]}"} if o["gives"] else {}),
+                   "open_for_turns": left} for n, o in sorted(self.offers.items())
+                  if o["to"] == name and (left := o["turn"] + OFFER_TURNS + 1 - self.turn) > 0 and n in self.pos
+                  and math.dist(me, self.pos[n]) == 1]
+        return {"turn": self.turn, **({"time": "night", "morning_in": DAY + NIGHT - cycle} if self.is_night() else
+                                      {"time": "day", "night_in": DAY - cycle}),
+                "age": self.age(name), "turns_left_to_live": MAX_AGE - self.age(name),
+                "energy": int(energy) if energy == int(energy) else energy, "position": {"x": x, "y": y},
+                "inventory": {k: v for k, v in self.bag[name].items() if v},
+                "you_see": {"people": [{"name": n, "x": p[0], "y": p[1], **({"asleep": True} if n in self.asleep else {})}
+                                       for _, n, p in people],
+                            **{k: v for k, v in ground.items() if v}, **({"world_ends_at": ends} if ends else {})},
+                "you_saw": list(saw), "heard": list(heard), **({"offers_to_you": offers} if offers else {})}

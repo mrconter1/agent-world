@@ -1,5 +1,5 @@
-"""One person = one prompt, rebuilt every turn: the whole history first, then the tools, who they
-are, and the situation now. Only the history grows, and it is never rewritten."""
+"""One person = one prompt, rebuilt every turn: the whole history first, then the tools, the
+wiki, who they are, and the situation now. Only the history grows, and it is never rewritten."""
 
 import asyncio
 import json
@@ -8,50 +8,93 @@ import random
 
 import aiohttp
 
-from world import DIRECTIONS, ENERGY, FOOD_ENERGY, MAX_ENERGY, REACH, SEE_GROUND_M, SEE_PEOPLE_M, SLOTS, SPEECH_M, STACK
+from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, FOOD, HALF_GROWN_AT, HIT_DAMAGE, ITEMS, MAX_AGE, MAX_ENERGY,
+                   MAX_PEOPLE, NIGHT, OFFER_TURNS, PARENT_NEEDS, REACH, RIPE_AT, SEE_DAY, SEE_NIGHT, SEED_EVERY, SEED_M,
+                   SEEDS, SLEEP_GIVES, SLOTS, SPEECH_M, STACK, TAKES_ROOT)
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-5.6"
 KEY_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
              os.path.join(os.path.expanduser("~"), "Repos", "realtime-game-bench", ".env")]
 
-# Claude needs some system text, and it always comes first. The real rules are in WHO, below the history.
+# Claude needs some system text, and it always comes first. The real rules are in WIKI and WHO, below the history.
 SYSTEM = "Choose your actions for this turn by calling the tools."
 
-WHO = """You are {name}. You are in a flat world of one meter squares, together with other people. \
-They have the same tools as you. Each turn everyone uses one body tool and, if they want, also one \
-voice tool. Everything happens at the same time.
+WHO = f"""You are {{name}}, one of the people in the world that the wiki describes.{{birth}} You live for at most \
+{MAX_AGE} turns: when you are {MAX_AGE} turns old you die of old age, and so does everyone else. If your energy reaches \
+0 you die earlier. Death is permanent: you stop existing and never come back."""
 
-Every body tool uses energy, talking does not. You can hold at most {max} energy, and anything above that is lost. \
-If your energy reaches 0, you stop existing permanently.
+WIKI = f"""**The world** is flat and made of one meter squares. Positions are [x, y]: right makes x larger, left makes x \
+smaller, down makes y larger, up makes y smaller. A square is plain dirt or holds food or stone. Nobody can walk \
+through stone or through other people. You can walk over food.
 
-Your inventory has {slots} slots, and each slot holds a stack of up to {stack} things of the same kind. \
-Positions are [x, y]: right makes x larger, left makes x smaller, \
-down makes y larger, up makes y smaller. You see people within {people} meters, and food and stone within \
-{ground} meters. You can't see through stone, but you can hear through it. Everything else in view is plain \
-dirt.""".replace("{max}", str(MAX_ENERGY)).replace("{slots}", str(SLOTS)).replace(
-    "{stack}", str(STACK)).replace(
-    "{people}", str(SEE_PEOPLE_M)).replace("{ground}", str(SEE_GROUND_M))
+**Turns.** Each turn everyone uses one body tool and, if they want, also one voice tool. Everything happens at the same \
+time, so you see and hear what others did when the next turn starts. If several people want the same thing or the same \
+square, one of them gets it at random. A body tool that fails costs the same energy.
+
+**Energy.** You can hold at most {MAX_ENERGY}, and anything above that is lost. Every body tool except sleep uses energy. \
+Talking is free.
+
+**Food** grows on plants. A plant is small_food at first, half_grown_food after {HALF_GROWN_AT} turns and ripe_food \
+after {RIPE_AT} turns. Eating gives {FOOD["small_food"]}, {FOOD["half_grown_food"]} or {FOOD["ripe_food"]} energy. A ripe \
+plant drops a seed every {SEED_EVERY} turns, on a random square at most {SEED_M} squares away. {TAKES_ROOT:.0%} of the \
+seeds that land on plain dirt grow into new plants. After {SEEDS} seeds the plant withers and disappears. Picking food \
+takes the whole plant, so it drops no more seeds. New food comes only from seeds. Food in an inventory or dropped on the \
+ground does not grow, spread or go bad.
+
+**Inventory.** You have {SLOTS} slots, and each slot holds a stack of up to {STACK} things of the same kind. The kinds are \
+{", ".join(ITEMS)}.
+
+**Sight.** By day you see people within {SEE_DAY[0]} meters, and food and stone within {SEE_DAY[1]} meters. At night it is \
+{SEE_NIGHT[0]} and {SEE_NIGHT[1]} meters. You can't see through stone, but you can hear through it. Everything else in view \
+is plain dirt. You also see when people in view hit, give, trade, die or have a child.
+
+**Day and night.** {DAY} turns of day are followed by {NIGHT} turns of night.
+
+**Sleep** works only at night (by day trying costs {ENERGY["wait"]}) and lasts until morning, or until someone hits you. It gives {SLEEP_GIVES} energy per turn. \
+While you sleep you see and hear nothing and can't act. Others can see that you sleep.
+
+**Hitting** takes {HIT_DAMAGE} energy from the other person and costs you {ENERGY["hit"]}. Someone who reaches 0 energy dies.
+
+**Death.** People die when their energy reaches 0 or when they are {MAX_AGE} turns old. Everything they carried drops on the \
+ground around them, and anyone can take it.
+
+**Trade** is safe: both sides change hands at the same moment or not at all. One person makes an offer to a neighbor with \
+trade. The neighbor accepts by using trade back with the same terms, seen from their side, in the same turn or within the \
+next {OFFER_TURNS} turns. You have one open offer at a time. Give is a gift and needs no answer.
+
+**Children.** Two neighbors can have a child: one uses have_child toward the other, who uses it back in the same turn or \
+within the next {OFFER_TURNS} turns. Both need at least {PARENT_NEEDS} energy, and each pays {ENERGY["have_child"]} when \
+the child is born. The child appears next to them with {CHILD_ENERGY} energy, an empty inventory and no memories. It can do \
+everything an adult can and knows this wiki and who its parents are. There can be at most {MAX_PEOPLE} people at once."""
 
 _TEXT = {"text": "string"}
-_WAY, _HERE = " | ".join(DIRECTIONS), " | ".join(REACH)
+_WAY, _HERE, _AMOUNT = " | ".join(DIRECTIONS), " | ".join(REACH), f"1-{STACK}"
+_ITEM, _FOOD = " | ".join(ITEMS), " | ".join(FOOD)
 
 
 def _tool(name, description, **more):
-    return {"name": name, "energy": ENERGY[name], **({"gives": FOOD_ENERGY} if name == "eat" else {}),
-            "input": more, "description": description}
+    extra = {"eat": {"gives": FOOD}, "sleep": {"gives_per_turn": SLEEP_GIVES}}.get(name, {})
+    return {"name": name, "energy": ENERGY[name], **extra, "input": more, "description": description}
 
 
 TOOL_LIST = {
     "body": [
-        _tool("move", "Move one square. Blocked by people, stone and the end of the world.", direction=_WAY),
+        _tool("move", "Move one square.", direction=_WAY),
         _tool("pick_up", "Pick up the food on that square and put it in your inventory.", direction=_HERE),
         _tool("break", "Break the stone on that square and put it in your inventory.", direction=_WAY),
-        _tool("eat", f"Eat one food from your inventory. Gives you {FOOD_ENERGY} energy."),
+        _tool("eat", "Eat one food from your inventory.", item=_FOOD),
         _tool("place", "Place one stone from your inventory on that square, if it is plain dirt and nobody "
                        "stands there.", direction=_WAY),
-        _tool("give", "Give one thing from your inventory to the person on that square.",
-              direction=_WAY, item="food | stone"),
+        _tool("give", "Give things from your inventory to the person on that square.",
+              direction=_WAY, item=_ITEM, amount=_AMOUNT),
+        _tool("trade", "Offer a trade to the person on that square, or accept theirs by using the same terms seen "
+                       "from your side.", direction=_WAY, give_item=_ITEM, give_amount=_AMOUNT,
+              get_item=_ITEM, get_amount=_AMOUNT),
+        _tool("hit", f"Hit the person on that square. They lose {HIT_DAMAGE} energy.", direction=_WAY),
+        _tool("have_child", "Offer to have a child with the person on that square, or accept their offer. The energy is "
+                            f"used only if the child is born, otherwise it costs {ENERGY['wait']}.", direction=_WAY),
+        _tool("sleep", "Sleep until morning or until someone hits you. Only works at night."),
         _tool("wait", "Stand still and do nothing.")],
     "voice": [
         {"name": "whisper", "energy": ENERGY["whisper"], "input": _TEXT,
@@ -63,14 +106,15 @@ TOOL_LIST = {
 
 
 def _schema(tool):
-    props = {k: {"type": "string"} if v == "string" else {"type": "string", "enum": v.split(" | ")}
-             for k, v in tool["input"].items()}
+    props = {k: {"type": "string"} if v == "string" else {"type": "integer", "minimum": 1, "maximum": STACK}
+             if v == _AMOUNT else {"type": "string", "enum": v.split(" | ")} for k, v in tool["input"].items()}
     return {"type": "function", "function": {"name": tool["name"], "description": tool["description"], "parameters": {
         "type": "object", "properties": props, "required": list(props), "additionalProperties": False}}}
 
 
 TOOLS = [_schema(t) for kind in TOOL_LIST.values() for t in kind]
-BODY = {t["name"]: {k: v.split(" | ") for k, v in t["input"].items()} for t in TOOL_LIST["body"]}
+BODY = {t["name"]: {k: range(1, STACK + 1) if v == _AMOUNT else v.split(" | ")
+                    for k, v in t["input"].items()} for t in TOOL_LIST["body"]}
 
 
 class AgentError(Exception):
@@ -99,13 +143,14 @@ def history_line(now, action):
     did = []
     body, voice = action["body"], action["voice"]
     if body["tool"] != "wait" or not voice:
-        did.append(" ".join(body.values()))
+        did.append(" ".join(f"{k}={v}" if body["tool"] == "trade" and k not in ("tool", "direction") else str(v)
+                            for k, v in body.items()))
     if voice:
         did.append(f"{voice['tool']} {_json(voice['text'])}")
     return f"{_json(now)}\n-> {', '.join(did)}"
 
 
-def build_prompt(name, lines, now):
+def build_prompt(name, lines, now, birth=""):
     """The user message, as blocks. The cache mark sits on the last history block, so next turn
     reads everything up to there from the cache."""
     blocks = [{"type": "text", "text": "# History" if lines else "# History\nNothing yet."}]
@@ -113,7 +158,8 @@ def build_prompt(name, lines, now):
     blocks[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
     tools = "\n".join(f'"{kind}": [\n' + ",\n".join("  " + _json(t) for t in ts) + "\n]"
                       for kind, ts in TOOL_LIST.items())
-    blocks.append({"type": "text", "text": f"# Tools\n{tools}\n\n# Who you are\n{WHO.replace('{name}', name)}"
+    who = WHO.replace("{name}", name).replace("{birth}", birth)
+    blocks.append({"type": "text", "text": f"# Tools\n{tools}\n\n# Wiki\n{WIKI}\n\n# Who you are\n{who}"
                                            f"\n\n# Now\n{_json(now)}"})
     return blocks
 
@@ -130,7 +176,10 @@ def parse_action(message):
         if not isinstance(args, dict):
             continue
         tool = fn.get("name")
-        if body is None and tool in BODY and all(args.get(k) in allowed for k, allowed in BODY[tool].items()):
+        for k, v in args.items():  # "2" is as good as 2
+            if k.endswith("amount") and isinstance(v, str) and v.strip().isdigit():
+                args[k] = int(v)
+        if body is None and tool in BODY and all(isinstance(args.get(k), (str, int)) and args[k] in allowed for k, allowed in BODY[tool].items()):
             body = {"tool": tool, **{k: args[k] for k in BODY[tool]}}
         elif voice is None and tool in SPEECH_M and isinstance(args.get("text"), str) and args["text"].strip():
             voice = {"tool": tool, "text": args["text"]}

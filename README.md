@@ -1,16 +1,14 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude Sonnet 5.6, called through OpenRouter.
-Version 5 (earlier rules are git tags `v1` to `v4`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
+Version 6 (earlier rules are git tags `v1` to `v5`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
 
-- **Each turn:** one body tool and, if they want, one voice tool. Energy: `move` 2, `pick_up` food 1, `break` stone 5,
-  `eat` 1, `place` stone 2, `give` 1, `wait` 0.5, talking is free: `whisper` (8 squares around), `say` (10 m), `shout` (30 m).
-- **Sight:** people within 30 m, food and stone within 10 m, never through stone.
-- **Energy:** 100 is the start and the maximum. A food gives 20 and is eaten from the inventory (5 slots, each a stack of up to 10 of one kind).
-  Food and stone lie in clusters, ridges and alone, and never come back. At 0 the person is gone for good.
-- **Start:** everyone in the middle 100 x 100 meters, about 20 meters apart.
-- **The prompt**, in this order: the whole history (what they saw and did, turn by turn), the tools, who they are,
-  and now (energy, position, inventory, the people, food and stone in view, what they heard). `build_prompt` in `agents.py`.
+- **The rules** are the wiki that everyone gets in their prompt: `WIKI` in `agents.py`, with numbers from the top of `world.py`.
+  In short: plants ripen and spread, stone can be moved, people can give, trade, hit, sleep at night, have children,
+  and die at 0 energy or 250 turns of age.
+- **Start:** everyone in the middle 100 x 100 meters, about 20 meters apart, with 100 energy and ages from 0 to 100.
+- **The prompt**, in this order: the whole history (what they saw and did, turn by turn), the tools, the wiki,
+  who they are, and now (time, age, energy, position, inventory, what they see, saw and heard, offers to them). `build_prompt` in `agents.py`.
 - **No goal is given.**
 
 ## Run
@@ -29,6 +27,7 @@ The key is `OPENROUTER_API_KEY`, from the environment, `.env` here, or `Repos\re
 ## Rules worth knowing
 
 - Two people onto one square: one of them wins at random. Swapping places is blocked, following is fine.
+- Those asleep are not asked, so they cost nothing. A saved world is resumed by living through its saved actions again.
 - An answer without a usable tool call counts as standing still.
 - If a call fails after retries the world pauses. Answers already paid for are kept, only the rest is asked again.
 - Everything is saved under `runs/`: `turns.jsonl`, `calls.jsonl` (cost of each call), `history/<name>.jsonl`.
