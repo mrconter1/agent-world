@@ -56,7 +56,7 @@ const $ = id => document.getElementById(id), cv = $("world"), g = cv.getContext(
 let S = null, all = [], turns = all, start = null, timer = 0, // all: every turn; turns: those up to the moment shown, the same list when live
    cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
 const HEAR = { whisper: 1, say: 10, shout: 30 }, SLOTS = 5, MOVE_MS = 350;
-const FOOD = { small_food: ["#4f8f3a", .34], half_grown_food: ["#a9c94a", .26], ripe_food: ["#ffb52e", .18] }; // color, and how far in from the edge of the square
+const FOOD = { small_food: ["#4f8f3a", .34], half_grown_food: ["#a9c94a", .26], ripe_food: ["#ffb52e", .18], seed: ["#c98f5a", .38] }; // color, and how far in from the edge of the square
 const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 let decided = "", soil = null, ground = new Map();
@@ -130,14 +130,14 @@ function draw() {
     g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(asleep.has(n) ? `${n} z z z` : `${n} ${e}`, x, t + 11);
     g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 21, w - 12, 5);
     g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5);
-    const b = last.bag?.[n] || {}, K = S.stack, slots = ["ripe_food", "half_grown_food", "small_food", "stone"].flatMap(w => Array.from({ length: Math.ceil((b[w] || 0) / K) }, (_, i) => [w, Math.min(1, (b[w] - i * K) / K)])); // what they carry: [kind, how full]
+    const b = last.bag?.[n] || {}, K = S.stack, slots = ["ripe_food", "seed", "stone"].flatMap(w => Array.from({ length: Math.ceil((b[w] || 0) / K) }, (_, i) => [w, Math.min(1, (b[w] - i * K) / K)])); // what they carry: [kind, how full]
     for (let i = 0; i < SLOTS; i++) { const X = x - 29 + i * 12; g.fillStyle = "#4a382b"; g.fillRect(X, t + 29, 9, 8);
       if (slots[i]) { const h = Math.max(2, Math.round(8 * slots[i][1])); g.fillStyle = FOOD[slots[i][0]]?.[0] || "#b3b7bd"; g.fillRect(X, t + 37 - h, 9, h); } } }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
   const v = a.voice, b = a.body, said = v ? `${n}${v.tool === "say" ? "" : v.tool === "shout" ? " shouted" : " whispered"}: “${v.text}”` : "";
   const it = k => (k || "").replaceAll("_", " "), way = b.direction || "";
-  const did = `${n} ` + (({ move: [`moved ${way}`, `was blocked moving ${way}`], pick_up: ["picked up food", "found no food to pick up"], break: ["broke stone", "could not break stone"], eat: [`ate ${it(b.item)}`, "had nothing to eat"], place: ["placed a stone", "could not place a stone"],
+  const did = `${n} ` + (({ move: [`moved ${way}`, `was blocked moving ${way}`], pick_up: ["picked something up", "found nothing to pick up"], plant: ["planted a seed", "could not plant a seed"], break: ["broke stone", "could not break stone"], eat: ["ate", "had nothing to eat"], place: ["placed a stone", "could not place a stone"],
     give: [`gave ${b.amount} ${it(b.item)}`, `could not give ${it(b.item)}`], trade: [`${a.done ? "traded" : "offered"} ${b.give_amount} ${it(b.give_item)} for ${b.get_amount} ${it(b.get_item)}`, "could not trade"], hit: [`hit ${way}`, "hit at nothing"],
     have_child: [a.done ? "had a child" : "offered to have a child", "could not have a child"], sleep: ["went to sleep", "could not sleep in the day"], wait: ["stood still", ""] })[b.tool] || [b.tool, b.tool + " failed"])[a.ok ? 0 : 1];
   const what = one ? [said, did].filter(Boolean).join(" ") : said;
@@ -152,7 +152,7 @@ const change = t => { for (const [x, y, w] of t.changes) w === "dirt" ? ground.d
 function numbers() { const n = turns.length, live = turns === all, last = turns.at(-1), people = Object.keys(last ? last.pos : S.start), awake = people.length - S.asleep.length;
   $("turn").textContent = `Turn ${n + 1}, ${n % (S.days.day + S.days.night) >= S.days.day ? "night" : "day"}`;
   $("money").textContent = (S.model.startsWith("claude-code/") ? "≈ $" : "$") + (live ? S.money : last ? last.money : 0).toFixed(2);
-  $("alive").textContent = `${people.length} alive, ${[...ground.values()].filter(w => w !== "stone").length} food on the ground`;
+  $("alive").textContent = `${people.length} alive, ${[...ground.values()].filter(w => w === "ripe_food").length} ripe food`;
   $("bar").max = awake || 1; $("bar").value = live ? S.decided.length : 0; $("stepText").textContent = live ? `${S.decided.length} of ${awake} decided` : "Replay";
   $("time").max = all.length; $("time").value = n; $("shown").textContent = live ? "Live" : `Turn ${n + 1}`; $("time").setAttribute("aria-valuetext", live ? "Live" : `Turn ${n + 1}`); $("run").textContent = timer ? "Stop" : "Replay"; }
 function show(n) { // go to the moment after n turns; the last one is live

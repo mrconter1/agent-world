@@ -14,8 +14,8 @@ def do(body="wait", voice=None, **kw):
     return {"body": {"tool": body, **kw}, "voice": {"tool": voice[0], "text": voice[1]} if voice else None}
 
 
-def bag(ripe=0, stone=0):
-    return {"small_food": 0, "half_grown_food": 0, "ripe_food": ripe, "stone": stone}
+def bag(ripe=0, stone=0, seed=0):
+    return {"ripe_food": ripe, "seed": seed, "stone": stone}
 
 
 def mv(d):
@@ -124,6 +124,29 @@ class WorldTest(unittest.TestCase):
             w.step({})
         self.assertTrue(.3 < len(w.plants) / first - 1 < .7)
         self.assertEqual(w.ground.keys(), w.plants.keys())
+
+    def test_harvest_seeds_planting_and_unripe(self):
+        got = set()
+        for turn in range(1, 30):
+            w = self.world(A=(5, 5))
+            w.turn, w.ground, w.plants = turn, {(6, 5): "ripe_food", (4, 5): "half_grown_food", (5, 6): "ripe_food"}, {(6, 5): turn - 70, (4, 5): turn - 40}
+            w.step({"A": do("pick_up", direction="right")})
+            got.add(w.bag["A"]["seed"])
+            before = dict(w.bag["A"])
+            self.assertTrue(w.step({"A": do("pick_up", direction="left")})["A"]["ok"])  # unripe: gone, nothing gained
+            self.assertEqual((w.bag["A"], w.ground.get((4, 5)), (4, 5) in w.plants), (before, None, False))
+            w.step({"A": do("pick_up", direction="down")})  # loose food has no seeds
+            self.assertEqual(w.bag["A"], {**before, "ripe_food": 2})
+        self.assertEqual(got, {1, 2})
+        w.step({"A": do("plant", direction="right")})
+        self.assertEqual((w.ground, w.bag["A"]["seed"]), ({(6, 5): "small_food"}, before["seed"] - 1))
+        self.assertFalse(w.step({"A": do("plant", direction="right")})["A"]["ok"])
+        for _ in range(60):
+            w.step({})
+        self.assertEqual(w.ground, {(6, 5): "ripe_food"})
+        w.bag["A"], w.energy["A"] = bag(49, 0, 0), 100
+        w.step({"A": do("pick_up", direction="right")})  # no slot for the seeds
+        self.assertEqual(w.bag["A"], bag(50))
 
     def test_trade_needs_both_and_is_all_or_nothing(self):
         def trade(way, a, b):
@@ -264,6 +287,24 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("You are the child of", s.prompt(child)[0]["text"])
             self.assertEqual((s.turns[-1]["asleep"], s.turns[-1]["acts"]), (sorted(s.world.pos), {}))
             self.assertEqual(vars(Sim(Parents(), d).world), vars(s.world))
+
+    async def test_old_run_gets_farming_from_now_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = Sim(FakeBrain(seed=3, delay=0), d, size=30)
+            s.world.farming_from = math.inf
+            for _ in range(12):
+                await s.step()
+            meta = json.load(open(d + "/meta.json", encoding="utf-8"))
+            del meta["farming_from"]
+            json.dump(meta, open(d + "/meta.json", "w", encoding="utf-8"))
+            r = Sim(FakeBrain(seed=3, delay=0), d)
+            self.assertEqual((r.world.farming_from, r.world.pos, r.world.ground), (13, s.world.pos, s.world.ground))
+            self.assertIn("News", r.now("Anna")["you_saw"][-1])
+            for _ in range(12):
+                await r.step()
+            self.assertNotIn("News", str(r.now("Anna")))
+            self.assertIn("News", r.history["Anna"][12])
+            self.assertEqual(vars(Sim(FakeBrain(), d).world), vars(r.world))
 
     async def test_failed_call_keeps_paid_answers(self):
         class Flaky(FakeBrain):

@@ -4,7 +4,7 @@ A turn-based sandbox where every person is its own Claude Sonnet 5.6, called thr
 Version 6 (earlier rules are git tags `v1` to `v5`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
 
 - **The rules** are the wiki that everyone gets in their prompt: `WIKI` in `agents.py`, with numbers from the top of `world.py`.
-  In short: plants ripen and spread, stone can be moved, people can give, trade, hit, sleep at night, have children,
+  In short: plants ripen and spread, ripe ones give food and seeds to plant, stone can be moved, people can give, trade, hit, sleep at night, have children,
   and die at 0 energy or 250 turns of age.
 - **Start:** everyone in the middle 100 x 100 meters, about 20 meters apart, with 100 energy and ages from 0 to 100.
 - **The prompt**, in this order: the tools, the wiki, who they are, the whole history

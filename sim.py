@@ -7,12 +7,14 @@
 
 import asyncio
 import json
+import math
 import os
 import time
 
 from agents import AgentError, build_prompt, history_line, parse_action
 from world import DAY, NIGHT, SEE_DAY, SEE_NIGHT, STACK, World
 
+NEWS = "News: from now on you can farm. Ripe plants give seeds when picked, and plant puts them in the ground. The wiki has the details."
 RULES = 6  # raise when the tools or rules change: an old conversation can't go on under new ones
 
 
@@ -45,6 +47,7 @@ class Sim:
                 raise SystemExit(f"That run was made with {meta['model']}, not {brain.model}")
             size, agents, seed = meta["size"], meta["agents"], meta["seed"]
             self.world = World(size, agents, seed)
+            self.world.farming_from = meta.get("farming_from", math.inf)
             self.turns = _read(self._p("turns.jsonl"))
             self.start, self.start_ground = dict(self.world.pos), self._ground()
             for t in self.turns:  # live through the saved actions again: the world always answers the same
@@ -52,6 +55,10 @@ class Sim:
             if self.turns and ({n: list(p) for n, p in self.world.pos.items()}, self.world.energy) != (
                     self.turns[-1]["pos"], self.turns[-1]["energy"]):
                 raise SystemExit("That run does not match its saved turns, so it can't go on.")
+            if "farming_from" not in meta:  # begun before there were seeds: they come now
+                self.world.farming_from = meta["farming_from"] = self.world.turn
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(meta, f, ensure_ascii=False, indent=1)
             self.history = {}
             done = len(self.turns)
             for n in self.world.born:
@@ -70,7 +77,7 @@ class Sim:
             self.history = {n: [] for n in self.world.pos}
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump({"rules": RULES, "model": brain.model, "effort": brain.effort, "size": size, "agents": agents,
-                           "seed": seed, "start": self.world.pos}, f, ensure_ascii=False, indent=1)
+                           "seed": seed, "farming_from": 1, "start": self.world.pos}, f, ensure_ascii=False, indent=1)
         self.money = sum(c["cost"] for c in _read(self._p("calls.jsonl")))
 
     def _p(self, *parts):
@@ -84,7 +91,8 @@ class Sim:
         self.saw = {n: r["saw"] for n, r in results.items() if r["saw"] and not r["gone"]}
 
     def now(self, name):
-        return self.world.observe(name, self.heard.get(name, ()), self.saw.get(name, ()))
+        news = [NEWS] if self.world.turn == self.world.farming_from > 1 else []
+        return self.world.observe(name, self.heard.get(name, ()), [*self.saw.get(name, ()), *news])
 
     def prompt(self, name):
         parents = self.world.parents.get(name)

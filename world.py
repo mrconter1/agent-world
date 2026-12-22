@@ -9,13 +9,14 @@ SPEECH_M = {"whisper": 1, "say": 10, "shout": 30}  # how far each carries, in me
 SEE_DAY, SEE_NIGHT = (30, 10), (5, 2)  # how far people, and food and stone, are visible; stone blocks the view
 DAY, NIGHT = 80, 20  # turns
 MAX_ENERGY = 100  # also what everyone starts with
-FOOD = {"small_food": 5, "half_grown_food": 10, "ripe_food": 20}  # energy when eaten
-ITEMS = [*FOOD, "stone"]
+FOOD = {"small_food": 5, "half_grown_food": 10, "ripe_food": 20}  # energy when eaten; unripe only before farming
+ITEMS = ["ripe_food", "seed", "stone"]  # what can be carried
+HARVEST_SEEDS = (1, 2)  # a picked ripe plant gives one of these numbers of seeds; an unripe one gives nothing at all
 HALF_GROWN_AT, RIPE_AT = 30, 60  # a plant's age in turns
 SEED_EVERY, SEEDS, SEED_M = 40, 3, 2  # a ripe plant's seeds; it withers with the last one
 TAKES_ROOT = .5  # the share of seeds that can grow at all; without it food would cover the world
 SLOTS, STACK = 5, 10  # each slot holds a stack of one kind
-ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "give": 1, "trade": 1, "hit": 4,
+ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "plant": 2, "give": 1, "trade": 1, "hit": 4,
           "have_child": 40, "sleep": 0, "wait": .5, "whisper": 0, "say": 0, "shout": 0}
 HIT_DAMAGE = 15
 SLEEP_GIVES = 1  # per turn
@@ -66,7 +67,8 @@ class World:
         rng.shuffle(ages)
         self.born = {n: 1 - age for n, age in zip(names, ages)}  # the turn they were born
         self.parents, self.offers, self.asleep, self.named = {}, {}, set(), agents
-        self.ground = {}  # (x, y) -> one of ITEMS; everything else is dirt
+        self.farming_from = 1  # the turn when seeds and planting came; a world that began without them gets them later
+        self.ground = {}  # (x, y) -> a plant or a thing; everything else is dirt
         self.plants = {}  # (x, y) -> the turn it sprouted, for food that is still growing there
         self._scatter(random.Random(f"ground:{seed}"))
 
@@ -147,13 +149,14 @@ class World:
         Those asleep need no action. Returns name -> {"ok", "done", "heard", "saw", "gone"}, where done means that
         an offer was accepted, and keeps this turn's events in self.events.
         Everything happens at once, resolved in this order: speech (from where people stood), picking up and
-        breaking, eating, giving, trading, moving, having children, placing, hitting, energy and death, plants.
+        breaking, eating, giving, trading, moving, having children, placing and planting, hitting, energy and death, plants.
         When several want the same thing, one of them gets it at random. A failed action costs the same."""
         start, at, before = dict(self.pos), {p: n for n, p in self.pos.items()}, dict(self.ground)
         rng = random.Random(f"{self.seed}:{self.turn}")
         order = sorted(self.pos)
         rng.shuffle(order)
         idle, sleep = {"body": {"tool": "wait"}, "voice": None}, {"body": {"tool": "sleep"}, "voice": None}
+        farming, seeds = self.turn >= self.farming_from, random.Random(f"seeds:{self.seed}:{self.turn}")
         slept = set(self.asleep)
         acts = {n: sleep if n in slept else actions.get(n) or idle for n in order}
         ok, done = dict.fromkeys(order, False), dict.fromkeys(order, False)
@@ -191,15 +194,21 @@ class World:
         for n in using("pick_up", "break"):
             p = target(n)
             what = self.ground.get(p)
-            right = what in FOOD if acts[n]["body"]["tool"] == "pick_up" else what == "stone"
-            if right and self.fits({**self.bag[n], what: self.bag[n][what] + 1}):
+            right = what in FOOD or what == "seed" if acts[n]["body"]["tool"] == "pick_up" else what == "stone"
+            if right and farming and p in self.plants and what != "ripe_food":  # unripe: destroyed for nothing
+                del self.ground[p], self.plants[p]
+                ok[n] = True
+            elif right and self.fits({**self.bag[n], what: self.bag[n].get(what, 0) + 1}):
                 del self.ground[p]
-                self.plants.pop(p, None)
-                self.bag[n][what] += 1
+                self.bag[n][what] = self.bag[n].get(what, 0) + 1
+                if self.plants.pop(p, None) is not None and farming:
+                    for _ in range(seeds.choice(HARVEST_SEEDS)):
+                        if self.fits({**self.bag[n], "seed": self.bag[n]["seed"] + 1}):  # otherwise lost
+                            self.bag[n]["seed"] += 1
                 ok[n] = True
         for n in using("eat"):
-            item = acts[n]["body"]["item"]
-            if self.bag[n][item]:
+            item = acts[n]["body"].get("item", "ripe_food")
+            if self.bag[n].get(item):
                 self.bag[n][item] -= 1
                 cost[n] -= FOOD[item]
                 ok[n] = True
@@ -242,11 +251,13 @@ class World:
                     babies.append(child)
                     event(f"{child} was born, child of {{0}} and {{1}}", n, to)
         standing = set(self.pos.values())
-        for n in using("place"):
-            p = target(n)
-            if self.bag[n]["stone"] and self.inside(p) and p not in self.ground and p not in standing:
-                self.bag[n]["stone"] -= 1
-                self.ground[p] = "stone"
+        for n in using("place", "plant"):
+            p, item = target(n), "stone" if acts[n]["body"]["tool"] == "place" else "seed"
+            if self.bag[n][item] and self.inside(p) and p not in self.ground and p not in standing:
+                self.bag[n][item] -= 1
+                self.ground[p] = "stone" if item == "stone" else "small_food"
+                if item == "seed":
+                    self.plants[p] = self.turn + 1
                 ok[n] = True
         hit_by = {}
         for n in using("hit"):
@@ -362,7 +373,7 @@ class World:
         x, y = me
         people = sorted((math.dist(me, p), n, p) for n, p in self.pos.items()
                         if n != name and math.dist(me, p) <= far and self.visible(me, p))
-        ground = {item: [] for item in reversed(ITEMS[:-1])} | {"stone": []}
+        ground = {item: [] for item in (*reversed(FOOD), "seed", "stone")}
         for p in sorted(((x + dx, y + dy) for dy in range(-r, r + 1) for dx in range(-r, r + 1)
                          if math.hypot(dx, dy) <= r), key=lambda p: (math.dist(me, p), p)):
             if p in self.ground and self.visible(me, p):

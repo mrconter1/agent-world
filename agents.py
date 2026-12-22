@@ -8,7 +8,7 @@ import random
 
 import aiohttp
 
-from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, FOOD, HALF_GROWN_AT, HIT_DAMAGE, ITEMS, MAX_AGE, MAX_ENERGY,
+from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, FOOD, HALF_GROWN_AT, HARVEST_SEEDS, HIT_DAMAGE, ITEMS, MAX_AGE, MAX_ENERGY,
                    MAX_PEOPLE, NIGHT, OFFER_TURNS, PARENT_NEEDS, REACH, RIPE_AT, SEE_DAY, SEE_NIGHT, SEED_EVERY, SEED_M,
                    SEEDS, SLEEP_GIVES, SLOTS, SPEECH_M, STACK, TAKES_ROOT)
 
@@ -36,11 +36,13 @@ square, one of them gets it at random. A body tool that fails costs the same ene
 Talking is free.
 
 **Food** grows on plants. A plant is small_food at first, half_grown_food after {HALF_GROWN_AT} turns and ripe_food \
-after {RIPE_AT} turns. Eating gives {FOOD["small_food"]}, {FOOD["half_grown_food"]} or {FOOD["ripe_food"]} energy. A ripe \
-plant drops a seed every {SEED_EVERY} turns, on a random square at most {SEED_M} squares away. {TAKES_ROOT:.0%} of the \
-seeds that land on plain dirt grow into new plants. After {SEEDS} seeds the plant withers and disappears. Picking food \
-takes the whole plant, so it drops no more seeds. New food comes only from seeds. Food in an inventory or dropped on the \
-ground does not grow, spread or go bad.
+after {RIPE_AT} turns. Picking a ripe plant gives you one ripe_food and {HARVEST_SEEDS[0]} or {HARVEST_SEEDS[1]} seeds. \
+Picking a plant that is not ripe destroys it and gives you nothing. Eating a ripe_food gives {FOOD["ripe_food"]} energy.
+
+**Farming.** You can plant a seed on plain dirt next to you, and it always grows into a new plant. A ripe plant that is \
+left standing also drops a seed by itself every {SEED_EVERY} turns, on a random square at most {SEED_M} squares away, and \
+{TAKES_ROOT:.0%} of those that land on plain dirt grow. After {SEEDS} seeds the plant withers and disappears. Picking takes \
+the whole plant. Food and seeds in an inventory or lying on the ground after someone died do not grow, spread or go bad.
 
 **Inventory.** You have {SLOTS} slots, and each slot holds a stack of up to {STACK} things of the same kind. The kinds are \
 {", ".join(ITEMS)}.
@@ -70,22 +72,25 @@ everything an adult can and knows this wiki and who its parents are. There can b
 
 _TEXT = {"text": "string"}
 _WAY, _HERE, _AMOUNT = " | ".join(DIRECTIONS), " | ".join(REACH), f"1-{STACK}"
-_ITEM, _FOOD = " | ".join(ITEMS), " | ".join(FOOD)
+_ITEM = " | ".join(ITEMS)
 
 
 def _tool(name, description, **more):
-    extra = {"eat": {"gives": FOOD}, "sleep": {"gives_per_turn": SLEEP_GIVES}}.get(name, {})
+    extra = {"eat": {"gives": FOOD["ripe_food"]}, "sleep": {"gives_per_turn": SLEEP_GIVES}}.get(name, {})
     return {"name": name, "energy": ENERGY[name], **extra, "input": more, "description": description}
 
 
 TOOL_LIST = {
     "body": [
         _tool("move", "Move one square.", direction=_WAY),
-        _tool("pick_up", "Pick up the food on that square and put it in your inventory.", direction=_HERE),
+        _tool("pick_up", "Pick the plant on that square, or pick up food or a seed that lies there. It goes into your "
+                         "inventory. A plant that is not ripe is destroyed and gives nothing.", direction=_HERE),
         _tool("break", "Break the stone on that square and put it in your inventory.", direction=_WAY),
-        _tool("eat", "Eat one food from your inventory.", item=_FOOD),
+        _tool("eat", "Eat one ripe_food from your inventory."),
         _tool("place", "Place one stone from your inventory on that square, if it is plain dirt and nobody "
                        "stands there.", direction=_WAY),
+        _tool("plant", "Plant one seed from your inventory on that square, if it is plain dirt and nobody stands "
+                       "there.", direction=_WAY),
         _tool("give", "Give things from your inventory to the person on that square.",
               direction=_WAY, item=_ITEM, amount=_AMOUNT),
         _tool("trade", "Offer a trade to the person on that square, or accept theirs by using the same terms seen "
