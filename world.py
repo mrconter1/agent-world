@@ -6,12 +6,12 @@ import random
 DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 REACH = {"here": (0, 0), **DIRECTIONS}
 SPEECH_M = {"whisper": 1, "say": 10, "shout": 30}  # how far each carries, in meters
-SIGHT = 3  # squares in every direction
+SEE_PEOPLE_M, SEE_GROUND_M = 30, 10  # how far people, and food and stone, are visible; stone blocks the view
 MAX_ENERGY = 100  # also what everyone starts with
 FOOD_ENERGY = 20
-MAX_ITEMS = 5
+SLOTS, STACK = 5, 10  # each slot holds a stack of one kind
 ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "give": 1, "wait": .5,
-          "whisper": 1, "say": 1, "shout": 1.5}
+          "whisper": 0, "say": 0, "shout": 0}
 START_AREA = 100  # everyone starts inside this many meters around the middle
 # How much lies on every 100 x 100 meters
 FOOD_CLUSTERS, FOOD_ALONE, STONE_RIDGES, STONE_CLUSTERS, STONE_ALONE = 5, 40, 7, 3, 60
@@ -90,6 +90,10 @@ class World:
     def inside(self, p):
         return 0 <= p[0] < self.size and 0 <= p[1] < self.size
 
+    def has_room(self, name, item):
+        bag = {**self.bag[name], item: self.bag[name][item] + 1}
+        return sum(math.ceil(count / STACK) for count in bag.values()) <= SLOTS
+
     def step(self, actions):
         """Resolve one turn. actions: name -> {"body": {"tool": ..., "direction"?, "item"?},
         "voice": {"tool": "whisper"|"say"|"shout", "text": ...} or None}.
@@ -117,7 +121,7 @@ class World:
             ok[n] = True
         for n in using("pick_up", "break"):
             what = "food" if acts[n]["body"]["tool"] == "pick_up" else "stone"
-            if self.ground.get(target(n)) == what and sum(self.bag[n].values()) < MAX_ITEMS:
+            if self.ground.get(target(n)) == what and self.has_room(n, what):
                 del self.ground[target(n)]
                 self.bag[n][what] += 1
                 ok[n] = True
@@ -127,7 +131,7 @@ class World:
                 ok[n] = True
         for n in using("give"):
             to, item = at.get(target(n)), acts[n]["body"]["item"]
-            if to and self.bag[n][item] and sum(self.bag[to].values()) < MAX_ITEMS:
+            if to and self.bag[n][item] and self.has_room(to, item):
                 self.bag[n][item] -= 1
                 self.bag[to][item] += 1
                 ok[n] = True
@@ -187,15 +191,28 @@ class World:
             return max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= 1
         return math.dist(a, b) <= SPEECH_M[how]
 
+    def visible(self, a, b):
+        """True when no stone lies on the straight line between a and b. The same in both directions."""
+        (x0, y0), (x1, y1) = sorted((a, b))
+        steps = max(abs(x1 - x0), abs(y1 - y0))
+        return all(self.ground.get((math.floor(x0 + (x1 - x0) * i / steps + .5),
+                                    math.floor(y0 + (y1 - y0) * i / steps + .5))) != "stone" for i in range(1, steps))
+
     def observe(self, name, heard=()):
-        """What one person gets to see: everything within SIGHT that is not plain dirt."""
-        x, y = self.pos[name]
-        at, seen = {p: n for n, p in self.pos.items() if n != name}, []
-        for p in ((x + dx, y + dy) for dy in range(-SIGHT, SIGHT + 1) for dx in range(-SIGHT, SIGHT + 1)):
-            ground = self.ground.get(p, "dirt") if self.inside(p) else "edge"
-            if ground != "dirt" or p in at:
-                seen.append({"x": p[0], "y": p[1], "ground": ground, **({"person": at[p]} if p in at else {})})
+        """What one person gets to see: people, food and stone in view, nearest first."""
+        me = x, y = self.pos[name]
+        people = sorted((math.dist(me, p), n, p) for n, p in self.pos.items()
+                        if n != name and math.dist(me, p) <= SEE_PEOPLE_M and self.visible(me, p))
+        r, ground = SEE_GROUND_M, {"food": [], "stone": []}
+        for p in sorted(((x + dx, y + dy) for dy in range(-r, r + 1) for dx in range(-r, r + 1)
+                         if math.hypot(dx, dy) <= r), key=lambda p: (math.dist(me, p), p)):
+            if p in self.ground and self.visible(me, p):
+                ground[self.ground[p]].append(list(p))
+        last = self.size - 1
+        ends = [f"{axis}={end}" for axis, c in (("x", x), ("y", y)) for end in (0, last) if abs(c - end) <= r]
         energy = self.energy[name]
         return {"turn": self.turn, "energy": int(energy) if energy == int(energy) else energy,
                 "max_energy": MAX_ENERGY, "position": {"x": x, "y": y}, "inventory": dict(self.bag[name]),
-                "you_see": seen, "heard": list(heard)}
+                "you_see": {"people": [{"name": n, "x": p[0], "y": p[1]} for _, n, p in people],
+                            "food": ground["food"], "stone": ground["stone"],
+                            **({"world_ends_at": ends} if ends else {})}, "heard": list(heard)}

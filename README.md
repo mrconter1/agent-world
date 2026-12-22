@@ -1,15 +1,16 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude Sonnet 5.6, called through OpenRouter.
-Version 4 (earlier rules are git tags `v1` to `v3`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
+Version 5 (earlier rules are git tags `v1` to `v4`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
 
 - **Each turn:** one body tool and, if they want, one voice tool. Energy: `move` 2, `pick_up` food 1, `break` stone 5,
-  `eat` 1, `place` stone 2, `give` 1, `wait` 0.5, `whisper` (8 squares around) 1, `say` (10 m) 1, `shout` (30 m) 1.5.
-- **Energy:** 100 is the start and the maximum. A food gives 20 and is eaten from the inventory (5 things at most).
+  `eat` 1, `place` stone 2, `give` 1, `wait` 0.5, talking is free: `whisper` (8 squares around), `say` (10 m), `shout` (30 m).
+- **Sight:** people within 30 m, food and stone within 10 m, never through stone.
+- **Energy:** 100 is the start and the maximum. A food gives 20 and is eaten from the inventory (5 slots, each a stack of up to 10 of one kind).
   Food and stone lie in clusters, ridges and alone, and never come back. At 0 the person is gone for good.
 - **Start:** everyone in the middle 100 x 100 meters, about 20 meters apart.
 - **The prompt**, in this order: the whole history (what they saw and did, turn by turn), the tools, who they are,
-  and now (energy, position, inventory, everything within 3 squares that is not dirt, what they heard). `build_prompt` in `agents.py`.
+  and now (energy, position, inventory, the people, food and stone in view, what they heard). `build_prompt` in `agents.py`.
 - **No goal is given.**
 
 ## Run

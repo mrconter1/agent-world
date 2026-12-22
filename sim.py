@@ -11,9 +11,9 @@ import os
 import time
 
 from agents import AgentError, build_prompt, history_line, parse_action
-from world import World
+from world import World, SEE_GROUND_M, STACK
 
-RULES = 4  # raise when the tools or rules change: an old conversation can't go on under new ones
+RULES = 5  # raise when the tools or rules change: an old conversation can't go on under new ones
 
 
 def _append(path, *rows):
@@ -156,4 +156,4 @@ class Sim:
         return {"size": self.world.size, "model": self.brain.model, "status": self.brain.status(),
                 "decided": sorted(self.pending), "turn": self.world.turn,
                 "money": self.money, "limit": self.limit, "running": self.running, "error": self.error,
-                "start": self.start, **({} if since else {"ground": self.start_ground}), "turns": self.turns[since:since + 200]}
+                "sight": SEE_GROUND_M, "stack": STACK, "start": self.start, **({} if since else {"ground": self.start_ground}), "turns": self.turns[since:since + 200]}

@@ -55,13 +55,28 @@ class WorldTest(unittest.TestCase):
         self.assertEqual(sorted([r["A"]["ok"], r["B"]["ok"]]), [False, True])
         self.assertEqual((w.bag["A"]["food"] + w.bag["B"]["food"], w.ground), (1, {}))
 
-    def test_seeing_lists_only_what_is_not_dirt(self):
-        w = self.world(A=(0, 5), B=(2, 5), C=(4, 5))
-        w.ground = {(0, 5): "food", (3, 8): "stone", (4, 8): "stone"}
-        seen = [s for s in w.observe("A")["you_see"] if s["ground"] != "edge"]
-        self.assertEqual(seen, [{"x": 0, "y": 5, "ground": "food"}, {"x": 2, "y": 5, "ground": "dirt", "person": "B"},
-                                {"x": 3, "y": 8, "ground": "stone"}])
-        self.assertEqual(len([s for s in w.observe("A")["you_see"] if s["ground"] == "edge"]), 21)
+    def test_seeing_distances_and_stone_blocks_the_view(self):
+        w = self.world(A=(50, 50), B=(80, 50), C=(50, 81), D=(50, 40), E=(53, 47))
+        w.ground = {(50, 45): "stone", (50, 43): "food", (50, 60): "food", (61, 50): "food", (50, 50): "food"}
+        see = w.observe("A")["you_see"]
+        self.assertEqual(see, {"people": [{"name": "E", "x": 53, "y": 47}, {"name": "B", "x": 80, "y": 50}],
+                               "food": [[50, 50], [50, 60]], "stone": [[50, 45]]})
+
+    def test_seeing_is_mutual(self):
+        w = World(100, 60, seed=4)
+        sees = {(a, p["name"]) for a in w.pos for p in w.observe(a)["you_see"]["people"]}
+        self.assertTrue(len(sees) > 100)
+        self.assertEqual(sees, {(b, a) for a, b in sees})
+
+    def test_end_of_the_world_is_seen(self):
+        w = self.world(A=(3, 95), B=(50, 50))
+        self.assertEqual(w.observe("A")["you_see"]["world_ends_at"], ["x=0", "y=99"])
+        self.assertNotIn("world_ends_at", w.observe("B")["you_see"])
+
+    def test_talking_is_free(self):
+        w = self.world(A=(5, 5))
+        w.step({"A": do(voice=("shout", "x"))})
+        self.assertEqual(w.energy["A"], 99.5)
 
     def test_whisper_say_shout_ranges(self):
         for how, heard in (("whisper", "B"), ("say", "BC"), ("shout", "BCD")):
@@ -81,13 +96,13 @@ class WorldTest(unittest.TestCase):
 
     def test_inventory_limit_giving_and_placing_on_people(self):
         w = self.world(A=(5, 5), B=(6, 5))
-        w.ground, w.bag["A"], w.bag["B"] = {(5, 4): "food"}, {"food": 2, "stone": 3}, {"food": 4, "stone": 0}
+        w.ground, w.bag["A"], w.bag["B"] = {(5, 4): "food"}, {"food": 20, "stone": 21}, {"food": 49, "stone": 0}
         self.assertFalse(w.step({"A": do("pick_up", direction="up")})["A"]["ok"])
         self.assertFalse(w.step({"A": do("place", direction="right")})["A"]["ok"])
         self.assertFalse(w.step({"A": do("place", direction="up")})["A"]["ok"])
         self.assertTrue(w.step({"A": do("give", direction="right", item="food")})["A"]["ok"])
         self.assertFalse(w.step({"A": do("give", direction="right", item="food")})["A"]["ok"])
-        self.assertEqual((w.bag["A"], w.bag["B"]), ({"food": 1, "stone": 3}, {"food": 5, "stone": 0}))
+        self.assertEqual((w.bag["A"], w.bag["B"]), ({"food": 19, "stone": 21}, {"food": 50, "stone": 0}))
 
     def test_death(self):
         w = self.world(A=(5, 5), B=(9, 9))

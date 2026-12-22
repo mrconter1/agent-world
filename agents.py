@@ -8,7 +8,7 @@ import random
 
 import aiohttp
 
-from world import DIRECTIONS, ENERGY, FOOD_ENERGY, MAX_ENERGY, MAX_ITEMS, REACH, SIGHT, SPEECH_M
+from world import DIRECTIONS, ENERGY, FOOD_ENERGY, MAX_ENERGY, REACH, SEE_GROUND_M, SEE_PEOPLE_M, SLOTS, SPEECH_M, STACK
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-5.6"
@@ -22,12 +22,16 @@ WHO = """You are {name}. You are in a flat world of one meter squares, together 
 They have the same tools as you. Each turn everyone uses one body tool and, if they want, also one \
 voice tool. Everything happens at the same time.
 
-Everything you do uses energy. You can hold at most {max} energy, and anything above that is lost. \
+Every body tool uses energy, talking does not. You can hold at most {max} energy, and anything above that is lost. \
 If your energy reaches 0, you stop existing permanently.
 
-You can carry at most {items} things. You see {sight} squares in every direction. \
-Squares that are not listed are plain dirt.""".replace("{max}", str(MAX_ENERGY)).replace(
-    "{items}", str(MAX_ITEMS)).replace("{sight}", {3: "three"}.get(SIGHT, str(SIGHT)))
+Your inventory has {slots} slots, and each slot holds a stack of up to {stack} things of the same kind. \
+Positions are [x, y]: right makes x larger, left makes x smaller, \
+down makes y larger, up makes y smaller. You see people within {people} meters, and food and stone within \
+{ground} meters. You can't see through stone, but you can hear through it. Everything else in view is plain \
+dirt.""".replace("{max}", str(MAX_ENERGY)).replace("{slots}", str(SLOTS)).replace(
+    "{stack}", str(STACK)).replace(
+    "{people}", str(SEE_PEOPLE_M)).replace("{ground}", str(SEE_GROUND_M))
 
 _TEXT = {"text": "string"}
 _WAY, _HERE = " | ".join(DIRECTIONS), " | ".join(REACH)

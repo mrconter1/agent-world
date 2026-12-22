@@ -49,7 +49,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-vi
 <script>
 const $ = id => document.getElementById(id), cv = $("world"), g = cv.getContext("2d");
 let S = null, turns = [], cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
-const HEAR = { whisper: 1, say: 10, shout: 30 }, SIGHT = 3, SLOTS = 5, MOVE_MS = 350;
+const HEAR = { whisper: 1, say: 10, shout: 30 }, SLOTS = 5, MOVE_MS = 350;
 const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 let decided = "", soil = null, ground = new Map();
@@ -96,7 +96,8 @@ function draw() {
     else { const m = z * .18; g.fillStyle = "#8fd14f"; g.beginPath(); g.roundRect(px + m, py + m, z - 2 * m, z - 2 * m, z * .2); g.fill(); if (z >= 10) { g.strokeStyle = "#2c4a14"; g.lineWidth = 1; g.stroke(); } } }
   const at = places(), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4);
   if (sel && at[sel]) { const [x, y] = at[sel]; g.strokeStyle = "rgba(255,210,122,.8)"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.arc(sx(x), sy(y), (HEAR[acts[sel]?.voice?.tool] > 1 ? HEAR[acts[sel].voice.tool] : 10) * cam.z, 0, 7); g.stroke(); g.setLineDash([]);
-    g.strokeRect(sx(Math.floor(x) - SIGHT), sy(Math.floor(y) - SIGHT), (2 * SIGHT + 1) * cam.z, (2 * SIGHT + 1) * cam.z); }
+    if (S.sight) { g.beginPath(); g.arc(sx(x), sy(y), S.sight * cam.z, 0, 7); g.stroke(); } // how far food and stone are visible
+    else g.strokeRect(sx(Math.floor(x) - 3), sy(Math.floor(y) - 3), 7 * cam.z, 7 * cam.z); } // a version 4 world
   const ready = new Set(S.decided); g.textAlign = "center"; g.textBaseline = "middle";
   for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]); g.fillStyle = `hsl(${hue(n)} 75% 62%)`; g.strokeStyle = n === sel ? "#ffd27a" : "#1a120b"; g.lineWidth = n === sel ? 4 : 2;
     g.beginPath(); g.arc(x, y, size, 0, 7); g.fill(); g.stroke();
@@ -121,7 +122,9 @@ function draw() {
     g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 21, w - 12, 5);
     g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5);
     const b = turns.length ? turns.at(-1).bag[n] : { food: 0, stone: 0 }; // what they carry, one slot each
-    for (let i = 0; i < SLOTS; i++) { const X = x - 29 + i * 12; g.fillStyle = i < b.food ? "#8fd14f" : i < b.food + b.stone ? "#b3b7bd" : "#4a382b"; g.fillRect(X, t + 29, 9, 8); } }
+    const K = S.stack || 1, slots = [...["food", "stone"].flatMap(w => Array.from({ length: Math.ceil(b[w] / K) }, (_, i) => [w, Math.min(1, (b[w] - i * K) / K)]))]; // [kind, how full]
+    for (let i = 0; i < SLOTS; i++) { const X = x - 29 + i * 12; g.fillStyle = "#4a382b"; g.fillRect(X, t + 29, 9, 8);
+      if (slots[i]) { const h = Math.max(2, Math.round(8 * slots[i][1])); g.fillStyle = slots[i][0] === "food" ? "#8fd14f" : "#b3b7bd"; g.fillRect(X, t + 37 - h, 9, h); } } }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
   const v = a.voice, b = a.body, said = v ? `${n}${v.tool === "say" ? "" : v.tool === "shout" ? " shouted" : " whispered"}: “${v.text}”` : "";
