@@ -1,13 +1,14 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude Sonnet 5.6, called through OpenRouter.
-Version 2 (version 1, without food and with Opus 5.6, is git tag `v1`): 25 people spread out on a flat 100 x 100 grid of dirt, one square = one meter.
+Version 3 (earlier rules are git tags `v1` and `v2`): 25 people spread out on a flat 50 x 50 grid of dirt, one square = one meter.
 
-- **Tools:** `move`, `whisper` (the 8 squares around), `say` (10 m), `shout` (30 m), `wait`. One call per turn, all at once.
-- **What an agent gets:** a short system prompt, then its own conversation. Each tool result is JSON with
-  turn, ok, food, position, the 3 x 3 grid around it and what it heard. Nothing is ever removed or rewritten.
-- **Food:** everyone starts with 100. Moving or shouting costs 2, anything else (a blocked move too) costs 1.
-  A food square gives 20, lies in one of 10 clusters and never comes back. At 0 the person is gone for good.
+- **Each turn:** one body tool (`move` 2, `eat` 1, `wait` 0.5 energy) and, if they want, one voice tool
+  (`whisper` to the 8 squares around 1, `say` 5 m 1, `shout` 10 m 1.5).
+- **Energy:** 100 is the start and the maximum. Food gives 20, lies in 10 clusters of 25 squares and never comes
+  back. At 0 the person is gone for good. Walking over food does not eat it. A failed action costs the same.
+- **The prompt**, in this order: the whole history (what they saw and did, turn by turn), the tools, who they are,
+  and now (energy, position, the 9 squares with coordinates, what they heard). `build_prompt` in `agents.py`.
 - **No goal is given.**
 
 ## Run

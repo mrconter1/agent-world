@@ -1,11 +1,10 @@
-"""The same agents on the Claude plan: each decision is one short Claude Code run that resumes
-that agent's own session. Only a few run at once, since every process takes memory."""
+"""The same agents on the Claude plan: each decision is one short Claude Code run with
+the person's whole prompt. Only a few run at once, since every process takes memory."""
 
 import asyncio
 import json
 import os
 import shutil
-import uuid
 
 from aiohttp import web
 
@@ -32,7 +31,7 @@ def find_claude():
 
 async def mcp(req):
     """The world's tools as a minimal MCP server. The choice is read from Claude Code's output,
-    so a call only needs an acknowledgement; its outcome comes with the next turn."""
+    so a call only needs an acknowledgement; its outcome shows in the next turn."""
     m = await req.json()
     if "id" not in m:
         return web.Response(status=202)
@@ -98,11 +97,7 @@ class ClaudeCodeBrain:
         self.cli_model, self.effort, self.week_stop, self.week = model, effort, week_stop, None
         self.model = "claude-code/" + model
         self.exe, self.port, self.slots = find_claude(), port, asyncio.Semaphore(parallel)
-        self.cwd, self.path = os.path.join(folder, "cwd"), os.path.join(folder, "sessions.json")
-        self.sessions = {}
-        if os.path.exists(self.path):
-            with open(self.path, encoding="utf-8") as f:
-                self.sessions = json.load(f)
+        self.cwd = os.path.join(folder, "cwd")
         # The plan's own sign-in, and nothing inherited from a Claude Code session that started us.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
         self.env.update(ENABLE_TOOL_SEARCH="false", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
@@ -114,18 +109,17 @@ class ClaudeCodeBrain:
         if self.week is not None and self.week >= self.week_stop:
             return f"{self.week:.0%} of the weekly Claude limit is used; this world stops at {self.week_stop:.0%}."
 
-    async def _run(self, name, text):
-        old = self.sessions.get(name)
-        sid = old or str(uuid.uuid4())
+    async def _run(self, blocks):
+        text = json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"
         os.makedirs(self.cwd, exist_ok=True)
         config = {"mcpServers": {"world": {"type": "http", "url": f"http://127.0.0.1:{self.port}/mcp"}}}
         p = await asyncio.create_subprocess_exec(
             self.exe, "-p", "--model", self.cli_model, "--effort", self.effort,
-            "--system-prompt", SYSTEM.replace("{name}", name), "--tools", "", "--setting-sources", "",
+            "--system-prompt", SYSTEM, "--tools", "", "--setting-sources", "",
             "--settings", '{"showThinkingSummaries": true}', "--disable-slash-commands",
             "--strict-mcp-config", "--mcp-config", json.dumps(config), "--allowedTools", PREFIX + "*",
-            "--max-turns", "1", "--output-format", "stream-json", "--verbose",
-            *(["--resume", sid] if old else ["--session-id", sid]),
+            "--no-session-persistence", "--max-turns", "1",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd, env=self.env, creationflags=0x08000000 if os.name == "nt" else 0)  # no console window
         try:
@@ -140,23 +134,19 @@ class ClaudeCodeBrain:
             self.week = max(week, self.week or 0)
         if error:
             raise AgentError(f"{error} {err.decode('utf-8', 'replace')[:200]}".strip())
-        if not old:
-            self.sessions[name] = sid
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(self.sessions, f, ensure_ascii=False, indent=1)
         return message, usage
 
-    async def think(self, messages, name):
+    async def think(self, blocks, name):
         async with self.slots:
             if self.blocked():
                 raise AgentError(self.blocked())
             try:
-                return await self._run(name, messages[-1]["content"])
+                return await self._run(blocks)
             except AgentError as e:
                 if "limit" in str(e).lower():
                     raise
                 await asyncio.sleep(3)
-                return await self._run(name, messages[-1]["content"])
+                return await self._run(blocks)
 
     async def close(self):
         pass

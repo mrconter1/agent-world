@@ -1,4 +1,5 @@
-"""One agent = one conversation that only ever grows. Sonnet 5.6 through OpenRouter."""
+"""One person = one prompt, rebuilt every turn: the whole history first, then the tools, who they
+are, and the situation now. Only the history grows, and it is never rewritten."""
 
 import asyncio
 import json
@@ -7,38 +8,51 @@ import random
 
 import aiohttp
 
-from world import FOOD_VALUE, SPEECH_M
+from world import ENERGY, FOOD_ENERGY, MAX_ENERGY, SPEECH_M
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-5.6"
 KEY_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
              os.path.join(os.path.expanduser("~"), "Repos", "realtime-game-bench", ".env")]
 
-SYSTEM = ("You are {name}. You are in a flat world of one meter squares, together with other people. "
-          "They have the same tools as you. Each turn everyone makes exactly one tool call, "
-          "and all calls happen at the same time.\n\n"
-          "You have food, and every turn uses some: moving or shouting costs 2, anything else costs 1. "
-          f"Walking onto a square with food gives you {FOOD_VALUE}. "
-          "If your food reaches 0, you stop existing permanently.")
+# Claude needs some system text, and it always comes first. The real rules are in WHO, below the history.
+SYSTEM = "Choose your actions for this turn by calling the tools."
+
+WHO = """You are {name}. You are in a flat world of one meter squares, together with other people. \
+They have the same tools as you. Each turn everyone uses one body tool and, if they want, also one \
+voice tool. Everything happens at the same time.
+
+Everything you do uses energy. You can hold at most {max} energy, and anything above that is lost. \
+If your energy reaches 0, you stop existing permanently.""".replace("{max}", str(MAX_ENERGY))
+
+_TEXT = {"text": "string"}
+TOOL_LIST = {
+    "body": [
+        {"name": "move", "energy": ENERGY["move"], "input": {"direction": "up | down | left | right"},
+         "description": "Move one square. Blocked if someone is standing there or the world ends."},
+        {"name": "eat", "energy": ENERGY["eat"], "gives": FOOD_ENERGY, "input": {},
+         "description": f"Eat the food on the square you are standing on. Gives you {FOOD_ENERGY} energy."},
+        {"name": "wait", "energy": ENERGY["wait"], "input": {}, "description": "Stand still and do nothing."}],
+    "voice": [
+        {"name": "whisper", "energy": ENERGY["whisper"], "input": _TEXT,
+         "description": "Whisper. Only people in the eight squares around you hear it."},
+        {"name": "say", "energy": ENERGY["say"], "input": _TEXT,
+         "description": f"Say something. Everyone within {SPEECH_M['say']} meters hears it and knows it was you."},
+        {"name": "shout", "energy": ENERGY["shout"], "input": _TEXT,
+         "description": f"Shout. Everyone within {SPEECH_M['shout']} meters hears it and knows it was you."}]}
 
 
-def _tool(name, description, prop=None, schema=None):
-    return {"type": "function", "function": {
-        "name": name, "description": description,
-        "parameters": {"type": "object", "properties": {prop: schema} if prop else {},
-                       "required": [prop] if prop else [], "additionalProperties": False}}}
+def _schema(tool):
+    props = {}
+    if "direction" in tool["input"]:
+        props["direction"] = {"type": "string", "enum": ["up", "down", "left", "right"]}
+    if "text" in tool["input"]:
+        props["text"] = {"type": "string"}
+    return {"type": "function", "function": {"name": tool["name"], "description": tool["description"], "parameters": {
+        "type": "object", "properties": props, "required": list(props), "additionalProperties": False}}}
 
 
-TOOLS = [
-    _tool("move", "Move one square. Blocked if someone is standing there or the world ends.",
-          "direction", {"type": "string", "enum": ["up", "down", "left", "right"]}),
-    _tool("whisper", "Whisper. Only people in the eight squares around you hear it.", "text", {"type": "string"}),
-    _tool("say", f"Say something. Everyone within {SPEECH_M['say']} meters hears it and knows it was you.",
-          "text", {"type": "string"}),
-    _tool("shout", f"Shout. Everyone within {SPEECH_M['shout']} meters hears it and knows it was you.",
-          "text", {"type": "string"}),
-    _tool("wait", "Stand still and do nothing."),
-]
+TOOLS = [_schema(t) for kind in TOOL_LIST.values() for t in kind]
 
 
 class AgentError(Exception):
@@ -58,49 +72,55 @@ def load_key():
     raise SystemExit("OPENROUTER_API_KEY not found in the environment, .env or realtime-game-bench/.env")
 
 
-def first_messages(name, obs):
-    return [{"role": "system", "content": SYSTEM.replace("{name}", name)},
-            {"role": "user", "content": json.dumps(obs, ensure_ascii=False)}]
+def _json(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def history_line(now, action):
+    """One finished turn as it stays in the history: what they saw, then what they did."""
+    did = []
+    body, voice = action["body"], action["voice"]
+    if body["tool"] == "move":
+        did.append("move " + body["direction"])
+    elif body["tool"] == "eat" or not voice:
+        did.append(body["tool"])
+    if voice:
+        did.append(f"{voice['tool']} {_json(voice['text'])}")
+    return f"{_json(now)}\n-> {', '.join(did)}"
+
+
+def build_prompt(name, lines, now):
+    """The user message, as blocks. The cache mark sits on the last history block, so next turn
+    reads everything up to there from the cache."""
+    blocks = [{"type": "text", "text": "# History" if lines else "# History\nNothing yet."}]
+    blocks += [{"type": "text", "text": line} for line in lines]
+    blocks[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+    tools = "\n".join(f'"{kind}": [\n' + ",\n".join("  " + _json(t) for t in ts) + "\n]"
+                      for kind, ts in TOOL_LIST.items())
+    blocks.append({"type": "text", "text": f"# Tools\n{tools}\n\n# Who you are\n{WHO.replace('{name}', name)}"
+                                           f"\n\n# Now\n{_json(now)}"})
+    return blocks
 
 
 def parse_action(message):
-    """The one action of an answer; anything unusable counts as standing still."""
+    """The first usable body tool and the first usable voice tool. No body tool = standing still."""
+    body = voice = None
     for call in message.get("tool_calls") or []:
         fn = call.get("function") or {}
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except json.JSONDecodeError:
-            break
+            continue
         if not isinstance(args, dict):
-            break
-        if fn.get("name") == "move" and args.get("direction") in ("up", "down", "left", "right"):
-            return {"tool": "move", "direction": args["direction"]}
-        if fn.get("name") in SPEECH_M and isinstance(args.get("text"), str) and args["text"].strip():
-            return {"tool": fn["name"], "text": args["text"]}
-        if fn.get("name") == "wait":
-            return {"tool": "wait"}
-        break
-    return {"tool": None}
-
-
-def next_messages(message, obs):
-    """What to append after a turn: the answer unchanged, then the new observation."""
-    keep = {k: message[k] for k in ("role", "content", "tool_calls", "reasoning_details")
-            if message.get(k)}
-    keep.setdefault("role", "assistant")
-    calls = message.get("tool_calls") or []
-    text = json.dumps(obs, ensure_ascii=False)
-    out = []
-    if calls or message.get("content"):
-        keep.setdefault("content", None)
-        out.append(keep)
-    if calls:
-        out.append({"role": "tool", "tool_call_id": calls[0]["id"], "content": text})
-        out += [{"role": "tool", "tool_call_id": c["id"], "content": "Ignored: one tool call per turn."}
-                for c in calls[1:]]
-    else:
-        out.append({"role": "user", "content": text})
-    return out
+            continue
+        tool = fn.get("name")
+        if body is None and tool == "move" and args.get("direction") in ("up", "down", "left", "right"):
+            body = {"tool": "move", "direction": args["direction"]}
+        elif body is None and tool in ("eat", "wait"):
+            body = {"tool": tool}
+        elif voice is None and tool in SPEECH_M and isinstance(args.get("text"), str) and args["text"].strip():
+            voice = {"tool": tool, "text": args["text"]}
+    return {"body": body or {"tool": "wait"}, "voice": voice}
 
 
 class OpenRouterBrain:
@@ -108,14 +128,14 @@ class OpenRouterBrain:
         self.model, self.effort, self.key = model, effort, load_key()
         self.session = None
 
-    async def think(self, messages, name):
+    async def think(self, blocks, name):
         if self.session is None:
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=180), connector=aiohttp.TCPConnector(limit=100))
-        body = {"model": self.model, "messages": messages, "tools": TOOLS, "tool_choice": "auto",
+        body = {"model": self.model, "messages": [
+            {"role": "system", "content": SYSTEM}, {"role": "user", "content": blocks}], "tools": TOOLS, "tool_choice": "auto",
                 "max_tokens": 4000, "reasoning": {"effort": self.effort},
-                "cache_control": {"type": "ephemeral"},
-                # One provider: the prompt cache and the thinking blocks live there.
+                # One provider, because the prompt cache lives there.
                 "provider": {"order": ["anthropic"], "allow_fallbacks": False}}
         error = "unknown error"
         for attempt in range(5):
@@ -135,7 +155,7 @@ class OpenRouterBrain:
                 choice, u = data["choices"][0], data.get("usage") or {}
                 message = choice["message"]
                 if choice.get("finish_reason") == "length":
-                    message = {"role": "assistant"}  # cut off mid-answer: never replay it
+                    message = {"role": "assistant"}  # cut off mid-answer: don't act on half of it
                 return message, {
                     "cost": u.get("cost") or 0, "in": u.get("prompt_tokens") or 0,
                     "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0,
@@ -162,18 +182,17 @@ class FakeBrain:
     model, effort = "test mode (random, free)", "none"
 
     def __init__(self, seed=0, delay=0.05):
-        self.rng, self.delay, self.n = random.Random(seed), delay, 0
+        self.rng, self.delay = random.Random(seed), delay
 
-    async def think(self, messages, name):
+    async def think(self, blocks, name):
         await asyncio.sleep(self.delay)
-        self.n += 1
+        calls = [self.rng.choice([("move", {"direction": d}) for d in ("up", "down", "left", "right")] + [("eat", {})])]
         if self.rng.random() < 0.25:
-            tool, args = self.rng.choice(["whisper", "say", "shout"]), {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}
-        else:
-            tool, args = "move", {"direction": self.rng.choice(["up", "down", "left", "right"])}
+            calls.append((self.rng.choice(["whisper", "say", "shout"]),
+                          {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}))
         return ({"role": "assistant", "content": None, "reasoning": "Random choice.", "tool_calls": [
-            {"id": f"fake_{self.n}", "type": "function",
-             "function": {"name": tool, "arguments": json.dumps(args)}}]},
+            {"id": f"fake_{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+            for i, (n, a) in enumerate(calls)]},
             {"cost": 0, "in": 0, "cached": 0, "out": 0, "finish": "tool_calls"})
 
     def status(self):

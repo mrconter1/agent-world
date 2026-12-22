@@ -2,7 +2,7 @@
   meta.json            settings
   turns.jsonl          one line per finished turn: positions, actions, thoughts
   calls.jsonl          one line per paid model call; the money counter is its sum
-  history/<name>.jsonl the agent's exact conversation, append-only
+  history/<name>.jsonl one line per lived turn, exactly as it stands in that person's prompt
 """
 
 import asyncio
@@ -10,10 +10,10 @@ import json
 import os
 import time
 
-from agents import AgentError, first_messages, next_messages, parse_action
+from agents import AgentError, build_prompt, history_line, parse_action
 from world import World
 
-RULES = 2  # raise when the tools or rules change: an old conversation can't go on under new ones
+RULES = 3  # raise when the tools or rules change: an old conversation can't go on under new ones
 
 
 def _append(path, *rows):
@@ -30,10 +30,10 @@ def _read(path):
 
 
 class Sim:
-    def __init__(self, brain, folder, size=100, agents=25, seed=1, limit=5.0):
+    def __init__(self, brain, folder, size=50, agents=25, seed=1, limit=5.0):
         self.brain, self.folder, self.limit = brain, folder, limit
         self.running, self.error, self.pending = False, None, {}
-        self.wake = asyncio.Event()
+        self.wake, self.heard = asyncio.Event(), {}  # heard: what reached each person last turn
         meta_path = os.path.join(folder, "meta.json")
         if os.path.exists(meta_path):
             with open(meta_path, encoding="utf-8") as f:
@@ -54,19 +54,18 @@ class Sim:
                 if len(good) != len(rows):
                     os.remove(self._p("history", n + ".jsonl"))
                     _append(self._p("history", n + ".jsonl"), *good)
-                self.history[n] = [r["message"] for r in good]
+                self.history[n] = [r["line"] for r in good]
             if self.turns:
                 self.world.pos = {n: tuple(p) for n, p in self.turns[-1]["pos"].items()}
                 self.world.turn = done + 1
-                self.world.food.update(self.turns[-1]["food"])
+                self.world.energy.update(self.turns[-1]["energy"])
+                self.heard = self.turns[-1]["heard"]
                 self.world.squares -= {tuple(p) for t in self.turns for p in t["eaten"]}
         else:
             os.makedirs(self._p("history"), exist_ok=True)
             self.world = World(size, agents, seed)
             self.turns = []
-            self.history = {n: first_messages(n, self.world.observe(n)) for n in self.world.pos}
-            for n, ms in self.history.items():
-                _append(self._p("history", n + ".jsonl"), *({"turn": 0, "message": m} for m in ms))
+            self.history = {n: [] for n in self.world.pos}
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump({"rules": RULES, "model": brain.model, "effort": brain.effort, "size": size, "agents": agents,
                            "seed": seed, "start": self.world.pos}, f, ensure_ascii=False, indent=1)
@@ -77,8 +76,11 @@ class Sim:
     def _p(self, *parts):
         return os.path.join(self.folder, *parts)
 
+    def now(self, name):
+        return self.world.observe(name, self.heard.get(name, ()))
+
     async def _decide(self, name):
-        message, usage = await self.brain.think(self.history[name], name)
+        message, usage = await self.brain.think(build_prompt(name, self.history[name], self.now(name)), name)
         self.money += usage["cost"]
         _append(self._p("calls.jsonl"), {"turn": self.world.turn, "agent": name, "time": time.time(), **usage})
         self.pending[name] = message
@@ -98,16 +100,15 @@ class Sim:
                              f"{faults[0][0]}: {faults[0][1]}")
         turn, answers = self.world.turn, self.pending
         actions = {n: parse_action(m) for n, m in answers.items()}
+        lines = {n: history_line(self.now(n), actions[n]) for n in answers}
         before = set(self.world.squares)
         results = self.world.step(actions)
-        for n, m in answers.items():
-            obs = ({"turn": self.world.turn, "food": 0} if results[n]["gone"]
-                   else self.world.observe(n, results[n]))
-            new = next_messages(m, obs)
-            self.history[n] += new
-            _append(self._p("history", n + ".jsonl"), *({"turn": turn, "message": x} for x in new))
+        self.heard = {n: r["heard"] for n, r in results.items() if r["heard"] and not r["gone"]}
+        for n, line in lines.items():
+            self.history[n].append(line)
+            _append(self._p("history", n + ".jsonl"), {"turn": turn, "line": line})
         row = {"turn": turn, "pos": dict(self.world.pos), "money": self.money,
-               "food": dict(self.world.food), "eaten": sorted(before - self.world.squares),
+               "energy": dict(self.world.energy), "heard": self.heard, "eaten": sorted(before - self.world.squares),
                "gone": [n for n in results if results[n]["gone"]], "acts": {
             n: {**actions[n], "ok": results[n]["ok"], "ate": results[n]["ate"], "heard_by": 0,
                 "thought": answers[n].get("reasoning") or answers[n].get("content") or ""} for n in answers}}

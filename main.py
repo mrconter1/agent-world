@@ -65,7 +65,7 @@ async def make(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--agents", type=int, default=25)
-    p.add_argument("--size", type=int, default=100)
+    p.add_argument("--size", type=int, default=50)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--model")
     p.add_argument("--effort", default="low")
