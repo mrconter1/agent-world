@@ -134,10 +134,11 @@ class WorldTest(unittest.TestCase):
             w.step({"A": do("pick_up", direction="right")})
             got.add(w.bag["A"]["seed"])
             before = dict(w.bag["A"])
+            self.assertEqual(before["ripe_food"], 2)
             self.assertTrue(w.step({"A": do("pick_up", direction="left")})["A"]["ok"])  # unripe: gone, nothing gained
             self.assertEqual((w.bag["A"], w.ground.get((4, 5)), (4, 5) in w.plants), (before, None, False))
             w.step({"A": do("pick_up", direction="down")})  # loose food has no seeds
-            self.assertEqual(w.bag["A"], {**before, "ripe_food": 2})
+            self.assertEqual(w.bag["A"], {**before, "ripe_food": 3})
         self.assertEqual(got, {1, 2})
         w.step({"A": do("plant", direction="right")})
         self.assertEqual((w.ground, w.bag["A"]["seed"]), ({(6, 5): "small_food"}, before["seed"] - 1))
@@ -146,7 +147,7 @@ class WorldTest(unittest.TestCase):
             w.step({})
         self.assertEqual(w.ground, {(6, 5): "ripe_food"})
         w.bag["A"], w.energy["A"] = bag(49, 0, 0), 100
-        w.step({"A": do("pick_up", direction="right")})  # no slot for the seeds
+        w.step({"A": do("pick_up", direction="right")})  # room for one food, no slot for the seeds
         self.assertEqual(w.bag["A"], bag(50))
 
     def test_trade_needs_both_and_is_all_or_nothing(self):
@@ -209,7 +210,7 @@ class WorldTest(unittest.TestCase):
         w.named = 25
         w.step({"A": do("have_child", direction="right")})
         r = w.step({"B": do("have_child", direction="left")})
-        self.assertEqual((w.energy["A"], w.energy["B"], w.energy["Alva"]), (58, 59, 50))
+        self.assertEqual((w.energy["A"], w.energy["B"], w.energy["Alva"]), (73, 74, 50))
         self.assertEqual((w.parents, w.age("Alva"), r["A"]["saw"]), ({"Alva": ["B", "A"]}, 0, ["Alva was born, child of B and you"]))
         self.assertEqual(len(set(w.pos.values())), 3)
         w.energy["A"] = 49

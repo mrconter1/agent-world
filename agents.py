@@ -8,7 +8,7 @@ import random
 
 import aiohttp
 
-from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, FOOD, HALF_GROWN_AT, HARVEST_SEEDS, HIT_DAMAGE, ITEMS, MAX_AGE, MAX_ENERGY,
+from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, FOOD, HALF_GROWN_AT, HARVEST_FOOD, HARVEST_SEEDS, HIT_DAMAGE, ITEMS, MAX_AGE, MAX_ENERGY,
                    MAX_PEOPLE, NIGHT, OFFER_TURNS, PARENT_NEEDS, REACH, RIPE_AT, SEE_DAY, SEE_NIGHT, SEED_EVERY, SEED_M,
                    SEEDS, SLEEP_GIVES, SLOTS, SPEECH_M, STACK, TAKES_ROOT)
 
@@ -36,7 +36,8 @@ square, one of them gets it at random. A body tool that fails costs the same ene
 Talking is free.
 
 **Food** grows on plants. A plant is small_food at first, half_grown_food after {HALF_GROWN_AT} turns and ripe_food \
-after {RIPE_AT} turns. Picking a ripe plant gives you one ripe_food and {HARVEST_SEEDS[0]} or {HARVEST_SEEDS[1]} seeds. \
+after {RIPE_AT} turns. Picking a ripe plant gives you {HARVEST_FOOD} ripe_food and {HARVEST_SEEDS[0]} or {HARVEST_SEEDS[1]} seeds, \
+and what does not fit in your inventory is lost. \
 Picking a plant that is not ripe destroys it and gives you nothing. Eating a ripe_food gives {FOOD["ripe_food"]} energy.
 
 **Farming.** You can plant a seed on plain dirt next to you, and it always grows into a new plant. A ripe plant that is \

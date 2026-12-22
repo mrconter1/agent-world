@@ -1,7 +1,7 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude Sonnet 5.6, called through OpenRouter.
-Version 7 (earlier rules are git tags `v1` to `v6`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
+Version 8 (earlier rules are git tags `v1` to `v7`): 25 people spread out on a flat 250 x 250 grid of dirt, food and stone, one square = one meter.
 
 - **The rules** are the wiki that everyone gets in their prompt: `WIKI` in `agents.py`, with numbers from the top of `world.py`.
   In short: plants ripen and spread, ripe ones give food and seeds to plant, stone can be moved, people can give, trade, hit, sleep at night, have children,

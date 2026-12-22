@@ -11,13 +11,14 @@ DAY, NIGHT = 80, 20  # turns
 MAX_ENERGY = 100  # also what everyone starts with
 FOOD = {"small_food": 5, "half_grown_food": 10, "ripe_food": 20}  # energy when eaten; unripe only before farming
 ITEMS = ["ripe_food", "seed", "stone"]  # what can be carried
+HARVEST_FOOD = 2  # a picked ripe plant gives this many ripe_food
 HARVEST_SEEDS = (1, 2)  # a picked ripe plant gives one of these numbers of seeds; an unripe one gives nothing at all
 HALF_GROWN_AT, RIPE_AT = 30, 60  # a plant's age in turns
 SEED_EVERY, SEEDS, SEED_M = 40, 3, 2  # a ripe plant's seeds; it withers with the last one
 TAKES_ROOT = .5  # the share of seeds that can grow at all; without it food would cover the world
 SLOTS, STACK = 5, 10  # each slot holds a stack of one kind
 ENERGY = {"move": 2, "pick_up": 1, "break": 5, "eat": 1, "place": 2, "plant": 2, "give": 1, "trade": 1, "hit": 4,
-          "have_child": 40, "sleep": 0, "wait": 1, "whisper": 0, "say": 0, "shout": 0}
+          "have_child": 25, "sleep": 0, "wait": 1, "whisper": 0, "say": 0, "shout": 0}
 HIT_DAMAGE = 15
 SLEEP_GIVES = 1  # per turn
 OFFER_TURNS = 3  # how many turns later an offer can still be accepted
@@ -202,6 +203,9 @@ class World:
                 del self.ground[p]
                 self.bag[n][what] = self.bag[n].get(what, 0) + 1
                 if self.plants.pop(p, None) is not None and farming:
+                    for _ in range(HARVEST_FOOD - 1):
+                        if self.fits({**self.bag[n], what: self.bag[n][what] + 1}):  # otherwise lost
+                            self.bag[n][what] += 1
                     for _ in range(seeds.choice(HARVEST_SEEDS)):
                         if self.fits({**self.bag[n], "seed": self.bag[n]["seed"] + 1}):  # otherwise lost
                             self.bag[n]["seed"] += 1
