@@ -21,18 +21,21 @@ def mv(d):
 class WorldTest(unittest.TestCase):
     def world(self, **pos):
         w = World(100, 1)
-        w.pos, w.energy, w.squares = dict(pos), {n: 100 for n in pos}, set()
+        w.pos, w.energy, w.ground = dict(pos), {n: 100 for n in pos}, {}
+        w.bag = {n: {"food": 0, "stone": 0} for n in pos}
         return w
 
-    def test_start_is_spread_out_and_unique(self):
-        w = World(50, 25)
-        self.assertEqual(len({(x // 10, y // 10) for x, y in w.pos.values()}), 25)
+    def test_start_is_spread_out_in_the_middle(self):
+        w = World(250, 25)
+        self.assertEqual(len({((x - 75) // 20, (y - 75) // 20) for x, y in w.pos.values()}), 25)
+        self.assertTrue(all(75 <= c < 175 for p in w.pos.values() for c in p))
         self.assertEqual(len(set(World(100, 2000).pos.values())), 2000)
 
-    def test_edge_standing_person_and_swap_block(self):
-        w = self.world(A=(0, 0), B=(5, 5), C=(6, 5), D=(20, 20), E=(21, 20))
-        r = w.step({"A": mv("left"), "B": mv("right"), "C": do(), "D": mv("right"), "E": mv("left")})
-        self.assertEqual([r[n]["ok"] for n in "ABCDE"], [False, False, True, False, False])
+    def test_edge_stone_standing_person_and_swap_block(self):
+        w = self.world(A=(0, 0), B=(5, 5), C=(6, 5), D=(20, 20), E=(21, 20), F=(30, 30))
+        w.ground = {(31, 30): "stone"}
+        r = w.step({"A": mv("left"), "B": mv("right"), "C": do(), "D": mv("right"), "E": mv("left"), "F": mv("right")})
+        self.assertEqual([r[n]["ok"] for n in "ABCDEF"], [False, False, True, False, False, False])
 
     def test_following_works_and_blocked_chain_stays(self):
         w = self.world(A=(5, 5), B=(6, 5))
@@ -42,41 +45,61 @@ class WorldTest(unittest.TestCase):
         w.step({"A": mv("right"), "B": mv("right")})
         self.assertEqual(w.pos, {"A": (98, 5), "B": (99, 5)})
 
-    def test_same_square_has_one_winner(self):
+    def test_same_square_and_same_food_have_one_winner(self):
         w = self.world(A=(5, 5), B=(7, 5))
         r = w.step({"A": mv("right"), "B": mv("left")})
         self.assertEqual(sorted([r["A"]["ok"], r["B"]["ok"]]), [False, True])
+        w = self.world(A=(5, 5), B=(7, 5))
+        w.ground = {(6, 5): "food"}
+        r = w.step({"A": do("pick_up", direction="right"), "B": do("pick_up", direction="left")})
+        self.assertEqual(sorted([r["A"]["ok"], r["B"]["ok"]]), [False, True])
+        self.assertEqual((w.bag["A"]["food"] + w.bag["B"]["food"], w.ground), (1, {}))
 
-    def test_grid_has_coordinates_ground_and_people(self):
-        w = self.world(A=(0, 0), B=(1, 0))
-        w.squares = {(0, 0)}
-        g = w.observe("A")["grid"]
-        self.assertEqual(len(g), 9)
-        self.assertEqual(g[0], {"x": -1, "y": -1, "ground": "edge"})
-        self.assertEqual(g[4:6], [{"x": 0, "y": 0, "ground": "food", "person": "A"},
-                                  {"x": 1, "y": 0, "ground": "dirt", "person": "B"}])
+    def test_seeing_lists_only_what_is_not_dirt(self):
+        w = self.world(A=(0, 5), B=(2, 5), C=(4, 5))
+        w.ground = {(0, 5): "food", (3, 8): "stone", (4, 8): "stone"}
+        seen = [s for s in w.observe("A")["you_see"] if s["ground"] != "edge"]
+        self.assertEqual(seen, [{"x": 0, "y": 5, "ground": "food"}, {"x": 2, "y": 5, "ground": "dirt", "person": "B"},
+                                {"x": 3, "y": 8, "ground": "stone"}])
+        self.assertEqual(len([s for s in w.observe("A")["you_see"] if s["ground"] == "edge"]), 21)
 
     def test_whisper_say_shout_ranges(self):
         for how, heard in (("whisper", "B"), ("say", "BC"), ("shout", "BCD")):
-            w = self.world(A=(0, 0), B=(1, 1), C=(0, 5), D=(10, 0), E=(11, 0))
+            w = self.world(A=(0, 0), B=(1, 1), C=(0, 10), D=(30, 0), E=(31, 0))
             r = w.step({"A": do(voice=(how, "x"))})
             self.assertEqual("".join(n for n in "BCDE" if r[n]["heard"]), heard)
 
-    def test_energy_eating_and_death(self):
-        w = self.world(A=(0, 0), B=(5, 5), C=(9, 9), D=(20, 20), E=(30, 30), F=(40, 40))
-        w.squares = {(0, 0), (30, 30), (6, 5)}
-        w.energy.update(D=2, E=50)
-        r = w.step({"A": do("eat"), "B": do("move", ("say", "hi"), direction="right"), "C": do(),
-                    "D": mv("up"), "E": do("eat", ("shout", "mine")), "F": do("eat")})
-        self.assertEqual(w.energy, {"A": 100, "B": 97, "C": 99.5, "D": 0, "E": 67.5, "F": 99})
-        self.assertEqual(w.squares, {(6, 5)})  # walking onto food does not eat it
-        self.assertTrue(r["D"]["gone"] and "D" not in w.pos)
-        self.assertFalse(r["F"]["ok"])
+    def test_carrying_eating_breaking_placing(self):
+        w = self.world(A=(5, 5))
+        w.ground = {(5, 5): "food", (6, 5): "stone"}
+        w.energy["A"] = 50
+        for act, energy, bag in ((do("pick_up", direction="here"), 49, (1, 0)), (do("break", direction="right"), 44, (1, 1)),
+                                 (do("eat"), 63, (0, 1)), (do("eat"), 62, (0, 1)), (do("place", direction="up"), 60, (0, 0))):
+            w.step({"A": act})
+            self.assertEqual((w.energy["A"], tuple(w.bag["A"].values())), (energy, bag))
+        self.assertEqual(w.ground, {(5, 4): "stone"})
 
-    def test_food_lies_in_clusters_off_people(self):
-        w = World(50, 25)
-        self.assertEqual(len(w.squares), 250)
-        self.assertFalse(w.squares & set(w.pos.values()))
+    def test_inventory_limit_giving_and_placing_on_people(self):
+        w = self.world(A=(5, 5), B=(6, 5))
+        w.ground, w.bag["A"], w.bag["B"] = {(5, 4): "food"}, {"food": 2, "stone": 3}, {"food": 4, "stone": 0}
+        self.assertFalse(w.step({"A": do("pick_up", direction="up")})["A"]["ok"])
+        self.assertFalse(w.step({"A": do("place", direction="right")})["A"]["ok"])
+        self.assertFalse(w.step({"A": do("place", direction="up")})["A"]["ok"])
+        self.assertTrue(w.step({"A": do("give", direction="right", item="food")})["A"]["ok"])
+        self.assertFalse(w.step({"A": do("give", direction="right", item="food")})["A"]["ok"])
+        self.assertEqual((w.bag["A"], w.bag["B"]), ({"food": 1, "stone": 3}, {"food": 5, "stone": 0}))
+
+    def test_death(self):
+        w = self.world(A=(5, 5), B=(9, 9))
+        w.energy["A"] = 2
+        self.assertTrue(w.step({"A": mv("up")})["A"]["gone"])
+        self.assertEqual(list(w.pos), ["B"])
+
+    def test_ground_is_mixed_and_off_people(self):
+        w = World()
+        kinds = list(w.ground.values())
+        self.assertTrue(500 < kinds.count("food") < 900 and 1200 < kinds.count("stone") < 4500, (kinds.count("food"), kinds.count("stone")))
+        self.assertFalse(w.ground.keys() & set(w.pos.values()))
 
 
 class SimTest(unittest.IsolatedAsyncioTestCase):
@@ -85,21 +108,22 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
             s = Sim(FakeBrain(), d)
             await s.step()
             before = build_prompt("Anna", s.history["Anna"], s.now("Anna"))[:-1]
-            await s.step()
+            for _ in range(6):
+                await s.step()
             after = build_prompt("Anna", s.history["Anna"], s.now("Anna"))
             strip = lambda bs: [b["text"] for b in bs]
             self.assertEqual(strip(after)[:len(before)], strip(before))
             self.assertEqual([i for i, b in enumerate(after) if "cache_control" in b], [len(after) - 2])
             r = Sim(FakeBrain(), d)
-            self.assertEqual((r.history, r.world.pos, r.world.turn, r.heard), (s.history, s.world.pos, 3, s.heard))
-            self.assertEqual((r.world.energy, r.world.squares), (s.world.energy, s.world.squares))
+            self.assertEqual((r.history, r.world.pos, r.world.turn, r.heard), (s.history, s.world.pos, 8, s.heard))
+            self.assertEqual((r.world.energy, r.world.ground, r.world.bag), (s.world.energy, s.world.ground, s.world.bag))
 
     async def test_world_runs_until_everyone_is_gone_and_resumes(self):
         with tempfile.TemporaryDirectory() as d:
             s = Sim(FakeBrain(delay=0), d, size=20, agents=4)
             for f in s.world.energy:
                 s.world.energy[f] = 6
-            s.world.squares = set(list(s.world.squares)[:2])
+            s.world.ground = {}
             with self.assertRaisesRegex(AgentError, "Everyone is gone"):
                 for _ in range(200):
                     await s.step()
@@ -142,6 +166,8 @@ class SimTest(unittest.IsolatedAsyncioTestCase):
     def test_one_body_and_one_voice_tool_count(self):
         call = lambda n, **a: {"function": {"name": n, "arguments": json.dumps(a)}}
         m = {"tool_calls": [call("say", text="hi"), call("move", direction="up"), call("eat"), call("shout", text="no")]}
+        self.assertEqual(parse_action({"tool_calls": [call("give", direction="up", item="gold"), call("give", direction="up", item="food")]}),
+                         do("give", direction="up", item="food"))
         a = parse_action(m)
         self.assertEqual(a, do("move", ("say", "hi"), direction="up"))
         self.assertTrue(history_line({"turn": 1}, a).endswith('\n-> move up, say "hi"'))

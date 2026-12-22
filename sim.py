@@ -13,7 +13,7 @@ import time
 from agents import AgentError, build_prompt, history_line, parse_action
 from world import World
 
-RULES = 3  # raise when the tools or rules change: an old conversation can't go on under new ones
+RULES = 4  # raise when the tools or rules change: an old conversation can't go on under new ones
 
 
 def _append(path, *rows):
@@ -30,7 +30,7 @@ def _read(path):
 
 
 class Sim:
-    def __init__(self, brain, folder, size=50, agents=25, seed=1, limit=5.0):
+    def __init__(self, brain, folder, size=250, agents=25, seed=1, limit=5.0):
         self.brain, self.folder, self.limit = brain, folder, limit
         self.running, self.error, self.pending = False, None, {}
         self.wake, self.heard = asyncio.Event(), {}  # heard: what reached each person last turn
@@ -60,7 +60,12 @@ class Sim:
                 self.world.turn = done + 1
                 self.world.energy.update(self.turns[-1]["energy"])
                 self.heard = self.turns[-1]["heard"]
-                self.world.squares -= {tuple(p) for t in self.turns for p in t["eaten"]}
+                self.world.bag.update(self.turns[-1]["bag"])
+                for t in self.turns:
+                    for x, y, what in t["changes"]:
+                        self.world.ground.pop((x, y), None)
+                        if what != "dirt":
+                            self.world.ground[x, y] = what
         else:
             os.makedirs(self._p("history"), exist_ok=True)
             self.world = World(size, agents, seed)
@@ -70,7 +75,8 @@ class Sim:
                 json.dump({"rules": RULES, "model": brain.model, "effort": brain.effort, "size": size, "agents": agents,
                            "seed": seed, "start": self.world.pos}, f, ensure_ascii=False, indent=1)
         fresh = World(size, agents, seed)
-        self.start, self.start_squares = dict(fresh.pos), sorted(fresh.squares)
+        self.start = dict(fresh.pos)
+        self.start_ground = [[x, y, what] for (x, y), what in fresh.ground.items()]
         self.money = sum(c["cost"] for c in _read(self._p("calls.jsonl")))
 
     def _p(self, *parts):
@@ -101,16 +107,19 @@ class Sim:
         turn, answers = self.world.turn, self.pending
         actions = {n: parse_action(m) for n, m in answers.items()}
         lines = {n: history_line(self.now(n), actions[n]) for n in answers}
-        before = set(self.world.squares)
+        before = dict(self.world.ground)
         results = self.world.step(actions)
         self.heard = {n: r["heard"] for n, r in results.items() if r["heard"] and not r["gone"]}
         for n, line in lines.items():
             self.history[n].append(line)
             _append(self._p("history", n + ".jsonl"), {"turn": turn, "line": line})
         row = {"turn": turn, "pos": dict(self.world.pos), "money": self.money,
-               "energy": dict(self.world.energy), "heard": self.heard, "eaten": sorted(before - self.world.squares),
+               "energy": dict(self.world.energy), "heard": self.heard,
+               "bag": {n: dict(b) for n, b in self.world.bag.items()}, "changes": [
+                   [*p, self.world.ground.get(p, "dirt")] for p in sorted(before.keys() | self.world.ground.keys())
+                   if before.get(p) != self.world.ground.get(p)],
                "gone": [n for n in results if results[n]["gone"]], "acts": {
-            n: {**actions[n], "ok": results[n]["ok"], "ate": results[n]["ate"], "heard_by": 0,
+            n: {**actions[n], "ok": results[n]["ok"], "heard_by": 0,
                 "thought": answers[n].get("reasoning") or answers[n].get("content") or ""} for n in answers}}
         for n in results:
             for h in results[n]["heard"]:
@@ -147,4 +156,4 @@ class Sim:
         return {"size": self.world.size, "model": self.brain.model, "status": self.brain.status(),
                 "decided": sorted(self.pending), "turn": self.world.turn,
                 "money": self.money, "limit": self.limit, "running": self.running, "error": self.error,
-                "start": self.start, "squares": self.start_squares, "turns": self.turns[since:since + 200]}
+                "start": self.start, **({} if since else {"ground": self.start_ground}), "turns": self.turns[since:since + 200]}

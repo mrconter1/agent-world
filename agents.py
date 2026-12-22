@@ -8,7 +8,7 @@ import random
 
 import aiohttp
 
-from world import ENERGY, FOOD_ENERGY, MAX_ENERGY, SPEECH_M
+from world import DIRECTIONS, ENERGY, FOOD_ENERGY, MAX_ENERGY, MAX_ITEMS, REACH, SIGHT, SPEECH_M
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-5.6"
@@ -23,16 +23,32 @@ They have the same tools as you. Each turn everyone uses one body tool and, if t
 voice tool. Everything happens at the same time.
 
 Everything you do uses energy. You can hold at most {max} energy, and anything above that is lost. \
-If your energy reaches 0, you stop existing permanently.""".replace("{max}", str(MAX_ENERGY))
+If your energy reaches 0, you stop existing permanently.
+
+You can carry at most {items} things. You see {sight} squares in every direction. \
+Squares that are not listed are plain dirt.""".replace("{max}", str(MAX_ENERGY)).replace(
+    "{items}", str(MAX_ITEMS)).replace("{sight}", {3: "three"}.get(SIGHT, str(SIGHT)))
 
 _TEXT = {"text": "string"}
+_WAY, _HERE = " | ".join(DIRECTIONS), " | ".join(REACH)
+
+
+def _tool(name, description, **more):
+    return {"name": name, "energy": ENERGY[name], **({"gives": FOOD_ENERGY} if name == "eat" else {}),
+            "input": more, "description": description}
+
+
 TOOL_LIST = {
     "body": [
-        {"name": "move", "energy": ENERGY["move"], "input": {"direction": "up | down | left | right"},
-         "description": "Move one square. Blocked if someone is standing there or the world ends."},
-        {"name": "eat", "energy": ENERGY["eat"], "gives": FOOD_ENERGY, "input": {},
-         "description": f"Eat the food on the square you are standing on. Gives you {FOOD_ENERGY} energy."},
-        {"name": "wait", "energy": ENERGY["wait"], "input": {}, "description": "Stand still and do nothing."}],
+        _tool("move", "Move one square. Blocked by people, stone and the end of the world.", direction=_WAY),
+        _tool("pick_up", "Pick up the food on that square and put it in your inventory.", direction=_HERE),
+        _tool("break", "Break the stone on that square and put it in your inventory.", direction=_WAY),
+        _tool("eat", f"Eat one food from your inventory. Gives you {FOOD_ENERGY} energy."),
+        _tool("place", "Place one stone from your inventory on that square, if it is plain dirt and nobody "
+                       "stands there.", direction=_WAY),
+        _tool("give", "Give one thing from your inventory to the person on that square.",
+              direction=_WAY, item="food | stone"),
+        _tool("wait", "Stand still and do nothing.")],
     "voice": [
         {"name": "whisper", "energy": ENERGY["whisper"], "input": _TEXT,
          "description": "Whisper. Only people in the eight squares around you hear it."},
@@ -43,16 +59,14 @@ TOOL_LIST = {
 
 
 def _schema(tool):
-    props = {}
-    if "direction" in tool["input"]:
-        props["direction"] = {"type": "string", "enum": ["up", "down", "left", "right"]}
-    if "text" in tool["input"]:
-        props["text"] = {"type": "string"}
+    props = {k: {"type": "string"} if v == "string" else {"type": "string", "enum": v.split(" | ")}
+             for k, v in tool["input"].items()}
     return {"type": "function", "function": {"name": tool["name"], "description": tool["description"], "parameters": {
         "type": "object", "properties": props, "required": list(props), "additionalProperties": False}}}
 
 
 TOOLS = [_schema(t) for kind in TOOL_LIST.values() for t in kind]
+BODY = {t["name"]: {k: v.split(" | ") for k, v in t["input"].items()} for t in TOOL_LIST["body"]}
 
 
 class AgentError(Exception):
@@ -80,10 +94,8 @@ def history_line(now, action):
     """One finished turn as it stays in the history: what they saw, then what they did."""
     did = []
     body, voice = action["body"], action["voice"]
-    if body["tool"] == "move":
-        did.append("move " + body["direction"])
-    elif body["tool"] == "eat" or not voice:
-        did.append(body["tool"])
+    if body["tool"] != "wait" or not voice:
+        did.append(" ".join(body.values()))
     if voice:
         did.append(f"{voice['tool']} {_json(voice['text'])}")
     return f"{_json(now)}\n-> {', '.join(did)}"
@@ -114,10 +126,8 @@ def parse_action(message):
         if not isinstance(args, dict):
             continue
         tool = fn.get("name")
-        if body is None and tool == "move" and args.get("direction") in ("up", "down", "left", "right"):
-            body = {"tool": "move", "direction": args["direction"]}
-        elif body is None and tool in ("eat", "wait"):
-            body = {"tool": tool}
+        if body is None and tool in BODY and all(args.get(k) in allowed for k, allowed in BODY[tool].items()):
+            body = {"tool": tool, **{k: args[k] for k in BODY[tool]}}
         elif voice is None and tool in SPEECH_M and isinstance(args.get("text"), str) and args["text"].strip():
             voice = {"tool": tool, "text": args["text"]}
     return {"body": body or {"tool": "wait"}, "voice": voice}
@@ -186,7 +196,8 @@ class FakeBrain:
 
     async def think(self, blocks, name):
         await asyncio.sleep(self.delay)
-        calls = [self.rng.choice([("move", {"direction": d}) for d in ("up", "down", "left", "right")] + [("eat", {})])]
+        tool = self.rng.choice(["move"] * 6 + list(BODY))
+        calls = [(tool, {k: self.rng.choice(v) for k, v in BODY[tool].items()})]
         if self.rng.random() < 0.25:
             calls.append((self.rng.choice(["whisper", "say", "shout"]),
                           {"text": self.rng.choice(["Hello?", "Is anybody there?", "I will walk to the middle."])}))

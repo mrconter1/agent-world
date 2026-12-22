@@ -49,10 +49,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-vi
 <script>
 const $ = id => document.getElementById(id), cv = $("world"), g = cv.getContext("2d");
 let S = null, turns = [], cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
-const HEAR = { whisper: 1, say: 5, shout: 10 }, MOVE_MS = 350;
+const HEAR = { whisper: 1, say: 10, shout: 30 }, SIGHT = 3, SLOTS = 5, MOVE_MS = 350;
 const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
-let decided = "", soil = null, food = new Set();
+let decided = "", soil = null, ground = new Map();
 const speech = a => a && a.voice;
 function makeSoil(n) { // one pixel per square, scaled up without smoothing
   soil = document.createElement("canvas"); soil.width = soil.height = n;
@@ -63,7 +63,8 @@ function makeSoil(n) { // one pixel per square, scaled up without smoothing
 }
 function free() { // the part of the window the panels don't cover
   const r = innerWidth > 800; return { w: innerWidth - (r ? 398 : 0), h: innerHeight - (r ? 80 : innerHeight * .34 + 352), top: r ? 72 : 324 }; }
-function fit() { const f = free(); cam.z = Math.max(1, Math.min(f.w, f.h) / (S.size + 2));
+function fit(span) { span = span > 0 ? span : S.size + 2; // "Show all" gives the event, not a number
+  const f = free(); cam.z = Math.max(1, Math.min(f.w, f.h) / span);
   cam.x = S.size / 2 + (innerWidth - f.w) / 2 / cam.z; cam.y = S.size / 2 + (innerHeight / 2 - f.top - f.h / 2) / cam.z; dirty = true; }
 const sx = x => (x - cam.x) * cam.z + innerWidth / 2, sy = y => (y - cam.y) * cam.z + innerHeight / 2;
 function zoom(f, px = innerWidth / 2, py = innerHeight / 2) {
@@ -77,7 +78,7 @@ function places() {
 function wrap(text, width) { const lines = []; let line = "";
   for (const w of text.split(/\s+/)) { const next = line ? line + " " + w : w; if (g.measureText(next).width > width && line) { lines.push(line); line = w; } else line = next; }
   lines.push(line); if (lines.length > 4) { lines.length = 4; lines[3] += " …"; } return lines; }
-const BOX = 30, BOX_FONT = "600 14px system-ui, sans-serif";
+const BOX = 41, BOX_FONT = "600 14px system-ui, sans-serif";
 const boxW = n => { const f = g.font; g.font = BOX_FONT; const w = g.measureText(n + " 100.5").width + 14; g.font = f; return w; };
 const left = n => turns.length ? turns.at(-1).energy[n] : 100;
 function draw() {
@@ -90,11 +91,12 @@ function draw() {
     for (let i = Math.max(0, Math.floor(cam.x - W / 2 / cam.z)); i <= Math.min(S.size, cam.x + W / 2 / cam.z); i++) { g.moveTo(sx(i), Math.max(0, sy(0))); g.lineTo(sx(i), Math.min(H, sy(S.size))); }
     for (let i = Math.max(0, Math.floor(cam.y - H / 2 / cam.z)); i <= Math.min(S.size, cam.y + H / 2 / cam.z); i++) { g.moveTo(Math.max(0, sx(0)), sy(i)); g.lineTo(Math.min(W, sx(S.size)), sy(i)); }
     g.stroke(); }
-  g.fillStyle = "#8fd14f"; g.strokeStyle = "#2c4a14"; g.lineWidth = 1; // food
-  for (const k of food) { const [x, y] = k.split(",").map(Number), m = cam.z * .18; g.beginPath(); g.roundRect(sx(x) + m, sy(y) + m, cam.z - 2 * m, cam.z - 2 * m, cam.z * .2); g.fill(); if (cam.z >= 10) g.stroke(); }
+  for (const [k, what] of ground) { const [x, y] = k.split(",").map(Number), px = sx(x), py = sy(y), z = cam.z; if (px < -z || py < -z || px > W || py > H) continue;
+    if (what === "stone") { g.fillStyle = "#8d9198"; g.fillRect(px, py, z + .5, z + .5); if (z >= 10) { g.fillStyle = "#b3b7bd"; g.fillRect(px, py, z, z * .16); g.fillStyle = "#62666d"; g.fillRect(px, py + z * .84, z, z * .16); } }
+    else { const m = z * .18; g.fillStyle = "#8fd14f"; g.beginPath(); g.roundRect(px + m, py + m, z - 2 * m, z - 2 * m, z * .2); g.fill(); if (z >= 10) { g.strokeStyle = "#2c4a14"; g.lineWidth = 1; g.stroke(); } } }
   const at = places(), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4);
-  if (sel && at[sel]) { const [x, y] = at[sel]; g.strokeStyle = "rgba(255,210,122,.8)"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.arc(sx(x), sy(y), (HEAR[acts[sel]?.voice?.tool] > 1 ? HEAR[acts[sel].voice.tool] : 5) * cam.z, 0, 7); g.stroke(); g.setLineDash([]);
-    g.strokeRect(sx(Math.floor(x) - 1), sy(Math.floor(y) - 1), 3 * cam.z, 3 * cam.z); }
+  if (sel && at[sel]) { const [x, y] = at[sel]; g.strokeStyle = "rgba(255,210,122,.8)"; g.lineWidth = 2; g.setLineDash([6, 6]); g.beginPath(); g.arc(sx(x), sy(y), (HEAR[acts[sel]?.voice?.tool] > 1 ? HEAR[acts[sel].voice.tool] : 10) * cam.z, 0, 7); g.stroke(); g.setLineDash([]);
+    g.strokeRect(sx(Math.floor(x) - SIGHT), sy(Math.floor(y) - SIGHT), (2 * SIGHT + 1) * cam.z, (2 * SIGHT + 1) * cam.z); }
   const ready = new Set(S.decided); g.textAlign = "center"; g.textBaseline = "middle";
   for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]); g.fillStyle = `hsl(${hue(n)} 75% 62%)`; g.strokeStyle = n === sel ? "#ffd27a" : "#1a120b"; g.lineWidth = n === sel ? 4 : 2;
     g.beginPath(); g.arc(x, y, size, 0, 7); g.fill(); g.stroke();
@@ -117,11 +119,14 @@ function draw() {
     g.beginPath(); g.roundRect(x - w / 2, t, w, BOX, 6); g.fill(); g.stroke();
     g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(`${n} ${e}`, x, t + 11);
     g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 21, w - 12, 5);
-    g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5); }
+    g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5);
+    const b = turns.length ? turns.at(-1).bag[n] : { food: 0, stone: 0 }; // what they carry, one slot each
+    for (let i = 0; i < SLOTS; i++) { const X = x - 29 + i * 12; g.fillStyle = i < b.food ? "#8fd14f" : i < b.food + b.stone ? "#b3b7bd" : "#4a382b"; g.fillRect(X, t + 29, 9, 8); } }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
   const v = a.voice, b = a.body, said = v ? `${n}${v.tool === "say" ? "" : v.tool === "shout" ? " shouted" : " whispered"}: “${v.text}”` : "";
-  const did = b.tool === "move" ? `${n} ${a.ok ? "moved" : "was blocked moving"} ${b.direction}` : b.tool === "eat" ? `${n} ${a.ok ? "ate" : "tried to eat, but there was no food"}` : `${n} stood still`;
+  const verb = { move: ["moved", "was blocked moving"], pick_up: ["picked up food", "found no food to pick up"], break: ["broke stone", "could not break stone"], eat: ["ate", "had nothing to eat"], place: ["placed a stone", "could not place a stone"], give: ["gave " + b.item, "could not give " + b.item], wait: ["stood still", ""] }[b.tool][a.ok ? 0 : 1];
+  const did = `${n} ${verb} ${b.direction || ""}`.trim();
   const what = one ? [said, did].filter(Boolean).join(" ") : said;
   sm.textContent = `Turn ${t.turn}` + (speech(a) ? `, heard by ${a.heard_by}` : "") + (one ? `, energy ${t.energy[n]}` : ""); li.append(sm, what);
   if (one && a.thought) { const th = document.createElement("small"); th.textContent = "Thought: " + a.thought; li.append(th); } return li; }
@@ -134,10 +139,10 @@ async function poll() {
   let wait = 500;
   try {
     const s = await (await fetch("/api/state?since=" + turns.length)).json();
-    if (!S) { S = s; makeSoil(s.size); food = new Set(s.squares.map(String)); for (const n of Object.keys(s.start).sort()) $("who").add(new Option(n, n)); }
-    S = s; if (!fitted) { fit(); fitted = true; }
-    if (s.turns.length) { turns.push(...s.turns); for (const t of s.turns) for (const p of t.eaten) food.delete(String(p)); moved = performance.now(); addLog(s.turns); dirty = true; if (s.turns.length === 200) wait = 0; }
-    $("turn").textContent = "Turn " + s.turn; $("alive").textContent = `${Object.keys(turns.length ? turns.at(-1).pos : s.start).length} alive, ${food.size} food`; $("money").textContent = (s.model.startsWith("claude-code/") ? "≈ $" : "$") + s.money.toFixed(2); $("status").textContent = s.status;
+    if (!S) { S = s; makeSoil(s.size); for (const [x, y, w] of s.ground) ground.set(x + "," + y, w); for (const n of Object.keys(s.start).sort()) $("who").add(new Option(n, n)); }
+    S = s; if (!fitted) { fit(Math.min(S.size + 2, 116)); fitted = true; }
+    if (s.turns.length) { turns.push(...s.turns); for (const t of s.turns) for (const [x, y, w] of t.changes) w === "dirt" ? ground.delete(x + "," + y) : ground.set(x + "," + y, w); moved = performance.now(); addLog(s.turns); dirty = true; if (s.turns.length === 200) wait = 0; }
+    $("turn").textContent = "Turn " + s.turn; $("alive").textContent = `${Object.keys(turns.length ? turns.at(-1).pos : s.start).length} alive, ${[...ground.values()].filter(w => w === "food").length} food on the ground`; $("money").textContent = (s.model.startsWith("claude-code/") ? "≈ $" : "$") + s.money.toFixed(2); $("status").textContent = s.status;
     const all = Object.keys(turns.length ? turns.at(-1).pos : s.start).length, done = s.decided.length; $("bar").max = all || 1; $("bar").value = done;
     $("stepText").textContent = `${done} of ${all} decided`; if (String(s.decided) !== decided) { decided = String(s.decided); dirty = true; }
     $("play").textContent = s.running ? "Pause" : "Start"; if (!limitTouched) $("limit").value = s.limit;
