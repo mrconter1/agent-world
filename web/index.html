@@ -77,6 +77,8 @@ function places() {
 function wrap(text, width) { const lines = []; let line = "";
   for (const w of text.split(/\s+/)) { const next = line ? line + " " + w : w; if (g.measureText(next).width > width && line) { lines.push(line); line = w; } else line = next; }
   lines.push(line); if (lines.length > 4) { lines.length = 4; lines[3] += " …"; } return lines; }
+const BOX = 30, BOX_FONT = "600 14px system-ui, sans-serif";
+const boxW = n => { const f = g.font; g.font = BOX_FONT; const w = g.measureText(n + " 100.5").width + 14; g.font = f; return w; };
 const left = n => turns.length ? turns.at(-1).energy[n] : 100;
 function draw() {
   requestAnimationFrame(draw); if (!S || !dirty) return; dirty = false;
@@ -97,13 +99,25 @@ function draw() {
   for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]); g.fillStyle = `hsl(${hue(n)} 75% 62%)`; g.strokeStyle = n === sel ? "#ffd27a" : "#1a120b"; g.lineWidth = n === sel ? 4 : 2;
     g.beginPath(); g.arc(x, y, size, 0, 7); g.fill(); g.stroke();
     if (ready.has(n)) { g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.arc(x, y, size + 3, 0, 7); g.stroke(); } } // has decided this turn
-  g.font = "15px system-ui, sans-serif";
-  for (const n in at) { const a = acts[n]; if (!speech(a)) continue; const x = sx(at[n][0]), y = sy(at[n][1]) - size - 8;
-    if (cam.z < 7 && n !== sel) { g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - 13, y - 16, 26, 16, 6); g.fill(); g.fillStyle = "#24180f"; g.fillText("…", x, y - 11); continue; }
-    const lines = wrap((a.voice.tool === "say" ? "" : a.voice.tool + ": ") + a.voice.text, 220), w = Math.max(...lines.map(l => g.measureText(l).width)) + 20, h = lines.length * 20 + 12;
-    g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - w / 2, y - h, w, h, 9); g.fill(); g.fillStyle = "#24180f"; lines.forEach((l, i) => g.fillText(l, x, y - h + 16 + i * 20)); }
-  g.font = "600 15px system-ui, sans-serif"; g.lineWidth = 4; // names last, so no bubble hides them
-  for (const n in at) { const x = sx(at[n][0]), y = sy(at[n][1]) + size + 12; g.strokeStyle = "rgba(20,14,9,.85)"; const f = left(n), t = n + " " + f; g.strokeText(t, x, y); g.fillStyle = f <= 20 ? "#ff9b8a" : "#fff"; g.fillText(t, x, y); }
+  g.font = "15px system-ui, sans-serif"; // a bubble is written out only where it covers nobody; otherwise a small mark
+  const taken = Object.keys(at).map(n => { const x = sx(at[n][0]), y = sy(at[n][1]); return [x - boxW(n) / 2, y - size - BOX - 7, x + boxW(n) / 2, y + size + 3]; });
+  for (const id of ["stats", "side", "controls"]) { const b = $(id).getBoundingClientRect(); taken.push([b.left, b.top, b.right, b.bottom]); }
+  const mark = (x, y) => { g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - 12, y - 15, 24, 15, 6); g.fill(); g.fillStyle = "#24180f"; g.fillText("…", x, y - 10); };
+  for (const n of Object.keys(at).sort((a, b) => (b === sel) - (a === sel))) { const a = acts[n]; if (!speech(a)) continue;
+    const x = sx(at[n][0]), y = sy(at[n][1]) - size - BOX - 9, lines = wrap((a.voice.tool === "say" ? "" : a.voice.tool + ": ") + a.voice.text, 220);
+    const w = Math.max(...lines.map(l => g.measureText(l).width)) + 20, h = lines.length * 20 + 12;
+    const spots = [[x - w / 2, y - h], [x + boxW(n) / 2 + 6, y + 8], [x - boxW(n) / 2 - 6 - w, y + 8], [x - w / 2, y + BOX + 2 * size + 16]];
+    const spot = spots.find(([l, t]) => !taken.some(r => l < r[2] && l + w > r[0] && t < r[3] && t + h > r[1])) || (n === sel && spots[0]);
+    if (!spot) { mark(x, y); continue; }
+    const [l, t] = spot; taken.push([l - 4, t - 4, l + w + 4, t + h + 4]);
+    g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(l, t, w, h, 9); g.fill(); g.fillStyle = "#24180f"; lines.forEach((q, i) => g.fillText(q, l + w / 2, t + 16 + i * 20)); }
+  g.font = BOX_FONT; // stats boxes last, so nothing hides them
+  for (const n in at) { const x = sx(at[n][0]), w = boxW(n), t = sy(at[n][1]) - size - BOX - 5, e = left(n), low = e <= 25;
+    g.fillStyle = "rgba(24,17,12,.92)"; g.strokeStyle = n === sel ? "#ffd27a" : low ? "#e5654f" : "#7a614b"; g.lineWidth = n === sel ? 2.5 : 1.2;
+    g.beginPath(); g.roundRect(x - w / 2, t, w, BOX, 6); g.fill(); g.stroke();
+    g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(`${n} ${e}`, x, t + 11);
+    g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 21, w - 12, 5);
+    g.fillStyle = low ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"; g.fillRect(x - w / 2 + 6, t + 21, (w - 12) * Math.min(1, e / 100), 5); }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
   const v = a.voice, b = a.body, said = v ? `${n}${v.tool === "say" ? "" : v.tool === "shout" ? " shouted" : " whispered"}: “${v.text}”` : "";
