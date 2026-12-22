@@ -132,7 +132,7 @@ function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), s
   if (one && a.thought) { const th = document.createElement("small"); th.textContent = "Thought: " + a.thought; li.append(th); } return li; }
 function addLog(ts, reset) { const log = $("log"), one = $("who").value; if (reset) log.replaceChildren();
   for (const t of ts) { for (const n in t.acts) if (one ? n === one : speech(t.acts[n])) log.prepend(entry(t, n));
-    for (const n of t.gone) if (!one || n === one) { const li = document.createElement("li"); li.textContent = `Turn ${t.turn}: ${n} ran out of food and is gone.`; li.style.color = "#ff9b8a"; log.prepend(li); } }
+    for (const n of t.gone) if (!one || n === one) { const li = document.createElement("li"); li.textContent = `Turn ${t.turn}: ${n} ran out of energy and is gone.`; li.style.color = "#ff9b8a"; log.prepend(li); } }
   while (log.children.length > 400) log.lastChild.remove(); }
 function select(n) { $("who").value = n; $("sideTitle").textContent = n ? "Acts and thoughts" : "What is said"; addLog(turns, true); dirty = true; }
 async function poll() {
