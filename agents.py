@@ -53,8 +53,9 @@ does not fit lands on your square.
 
 **Things on the ground** lie in piles. Walk onto the square and use pick_up. They never go bad.
 
-**Craft** combines things that you carry into something new, if they are the right things in the right amounts. Nobody has told you what \
-can be made or how. Things are only used up when something is made.
+**Craft** combines things that you carry into something new, if they are the right things in the right amounts. Everyone knows \
+all recipes: you get the whole list in your first turn, under news, and again if it ever changes. Things are only used up when \
+something is made.
 
 **Food** grows on plants. A plant is small_food at first, half_grown_food after {HALF_GROWN_AT} turns and ripe_food \
 after {RIPE_AT} turns. Using a ripe plant gives you {HARVEST_FOOD} ripe_food and {HARVEST_SEEDS[0]} or {HARVEST_SEEDS[1]} seeds. \

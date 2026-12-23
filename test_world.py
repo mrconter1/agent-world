@@ -376,6 +376,26 @@ class SimTest(unittest.TestCase):
             asyncio.run(go(sim(), 1))
             json.dumps(b.snapshot())
 
+    def test_recipes_are_told_once_and_again_when_they_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            def sim():
+                return Sim(FakeBrain(1, 0), d, agents=3, seed=2, area=60)
+            s = sim()
+            asyncio.run(s.step())
+            s = sim()
+            asyncio.run(s.step())
+            fixed = s.prompt(next(iter(s.world.pos)))[0]["text"]
+            t = json.loads(json.dumps(THINGS))
+            t["recipes"].pop()
+            with open(os.path.join(d, "things.json"), "w", encoding="utf-8") as f:
+                json.dump(t, f)
+            asyncio.run(s.step())
+            for n in s.world.pos:
+                many = len(THINGS["recipes"])
+                self.assertEqual([line.count('"makes"') for line in s.history[n]], [many, 0, many - 1])
+                self.assertIn("2 wood, 2 fibre, 1 stone", s.history[n][0])
+            self.assertEqual(fixed, s.prompt(next(iter(s.world.pos)))[0]["text"])
+
     def test_children_get_a_model_and_a_prompt(self):
         with tempfile.TemporaryDirectory() as d:
             s = Sim(FakeBrain(1, 0), d, agents=2, seed=2, area=60, models=["one", "two"])

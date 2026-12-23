@@ -17,7 +17,7 @@ import time
 from agents import AgentError, build_prompt, history_line, parse_action
 from world import DAY, NIGHT, SEE_DAY, SEE_NIGHT, SLOTS, STACK, World, check_things
 
-RULES = 9  # raise when an old conversation can't go on under new tools or rules
+RULES = 10  # raise when an old conversation can't go on under new tools or rules
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "things.json")
 ROUNDS = 3  # how many times those without an answer are asked again before the world pauses
 
@@ -53,6 +53,18 @@ def _save(path, value):
             time.sleep(wait)
 
 
+def recipe_news(things):
+    """The whole list of recipes, when things.json says that everyone knows them. It is told once as news, so it stays in each
+    person's history and the fixed text, and with it the cache, is left alone."""
+    if not things.get("everyone_knows_recipes"):
+        return None
+    return {"what": "This is everything that can be made with craft. Use exactly these amounts. Everyone knows this list.",
+            "recipes": [{"makes": r["makes"], "from": ", ".join(f"{k} {i}" for i, k in r["from"].items()),
+                         **({"only_next_to": r["near"]} if "near" in r else {}),
+                         **({"about": things["items"][r["makes"]]["about"]} if "about" in things["items"][r["makes"]] else {})}
+                        for r in things["recipes"]]}
+
+
 class Sim:
     def __init__(self, brain, folder, agents=100, seed=1, limit=5.0, area=200, models=None):
         self.brain, self.folder, self.limit = brain, folder, limit
@@ -69,6 +81,7 @@ class Sim:
             self.versions = _read(self._p("things.jsonl"))
             self.world = World.load(state["world"], self.versions[-1]["things"])
             self.heard, self.saw, self.models = state["heard"], state["saw"], state["models"]
+            self.told = state.get("told", {})  # the news about recipes that each person has in their history
             self.start, self.start_ground = meta["start"], _load(self._p("start.json"))
             done = self.world.turn - 1  # what belongs to a turn that never finished is dropped
             self.turns = self._keep("turns.jsonl", done)
@@ -81,7 +94,7 @@ class Sim:
             self.versions = [{"turn": 1, "things": things}]
             _append(self._p("things.jsonl"), *self.versions)
             self.world = World(things, agents, seed, area)
-            self.turns, self.heard, self.saw = [], {}, {}  # heard, saw: what reached each person last turn
+            self.turns, self.heard, self.saw, self.told = [], {}, {}, {}  # heard, saw: what reached each person last turn
             order = list(self.world.pos)
             random.Random(f"models:{seed}").shuffle(order)
             self.models = {n: (models or [None])[i % len(models or [None])] for i, n in enumerate(order)}
@@ -106,7 +119,7 @@ class Sim:
         return good
 
     def _save_state(self):
-        _save(self._p("state.json"), {"world": self.world.save(), "heard": self.heard, "saw": self.saw, "models": self.models})
+        _save(self._p("state.json"), {"world": self.world.save(), "heard": self.heard, "saw": self.saw, "models": self.models, "told": self.told})
 
     def _ground(self):
         return [[x, y, what] for (x, y), what in self.world.ground.items()]
@@ -127,6 +140,9 @@ class Sim:
     def now(self, name):
         if name not in self.seen:
             self.seen[name] = self.world.observe(name, self.heard.get(name, ()), self.saw.get(name, ()))
+            news = recipe_news(self.world.things)
+            if news and self.told.get(name) != news:
+                self.seen[name]["news"] = news
         return self.seen[name]
 
     def prompt(self, name):
@@ -181,6 +197,8 @@ class Sim:
                 self.models[n] = self.models.get(random.Random(f"model:{world.seed}:{n}").choice(world.parents[n]))
         for n, line in lines.items():
             self.history[n].append(line)
+            if "news" in self.seen[n]:
+                self.told[n] = self.seen[n]["news"]
             _append(self._p("history", n + ".jsonl"), {"turn": turn, "line": line})
         row = {"turn": turn, "pos": dict(world.pos), "money": self.money, "energy": dict(world.energy), "water": dict(world.water),
                "age": {n: world.age(n) for n in world.pos}, "asleep": sorted(world.asleep),

@@ -1,4 +1,5 @@
 {
+ "everyone_knows_recipes": true,
  "items": {
   "ripe_food": {"food": 20},
   "seed": {"place": "small_food"},

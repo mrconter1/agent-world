@@ -1,14 +1,15 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude, half of them Sonnet 5.6 and half Haiku 5.5.
-Version 9 (earlier rules are git tags `v1` to `v8`): 100 people spread at random over 200 x 200 meters of an endless land, one square = one meter.
+Version 10 (earlier rules are git tags `v1` to `v9`): 100 people spread at random over 200 x 200 meters of an endless land, one square = one meter.
 
 - **The rules** are the wiki that everyone gets in their prompt: `WIKI` in `agents.py`, with numbers from the top of `world.py`.
   In short: eat, drink, farm, gather, combine things, hunt, give, trade, hit, sleep at night, have children, and die at 0 energy, 0 water or 250 turns of age.
 - **The land** is made from the seed when somebody comes near: lakes, rivers, ridges, forests, grass, clay, food plants and animals.
-- **Things, recipes and animals** are data in `things.json`. The prompt says only that things can be combined, not what or how.
+- **Things, recipes and animals** are data in `things.json`. Everyone is told all recipes in their first turn.
   Each world has its own copy, `runs/<folder>/things.json`. Change it while the world runs and it is used from the next turn;
   every version is kept in `things.jsonl` with its first turn. A file with a mistake is refused, and the page says why.
+  With `"everyone_knows_recipes": false` people have to find the recipes out by themselves (then also change the Craft part of `WIKI`).
 - **Changed code** works too: pause, stop, change, and resume. The whole world is saved in `state.json` after every turn.
 - **Animals** cost nothing, they are plain rules in `_live` in `world.py`: shy ones flee until they tire, boars and bears defend
   themselves, wolves hunt animals and, at night when hungry, people with fewer than two others near them and no fire.
