@@ -47,15 +47,17 @@ def build_app(sim):
 
 
 async def make(args):
+    models = None
     folder = args.resume or os.path.join(HERE, "runs", time.strftime("%Y%m%d-%H%M%S") + ("-test" if args.test else ""))
     if args.test:
         brain = FakeBrain()
     elif args.plan:
-        brain = ClaudeCodeBrain(folder, args.port, args.model or "claude-sonnet-5-6", args.effort,
+        models = (args.model or "claude-sonnet-5-6,claude-haiku-5-5").split(",")
+        brain = ClaudeCodeBrain(folder, args.port, models[0], args.effort,
                                 args.parallel, args.week_stop / 100)
     else:
         brain = OpenRouterBrain(args.model or MODEL, args.effort)
-    sim = Sim(brain, folder, args.size, args.agents, args.seed, args.limit)
+    sim = Sim(brain, folder, args.agents, args.seed, args.limit, args.area, models)
     if args.play:
         sim.play()
     print(f"World: {folder}\nOpen http://127.0.0.1:{args.port}", flush=True)
@@ -64,15 +66,15 @@ async def make(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--agents", type=int, default=25)
-    p.add_argument("--size", type=int, default=250)
+    p.add_argument("--agents", type=int, default=100)
+    p.add_argument("--area", type=int, default=200, help="people start on a square this many meters wide")
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--model")
+    p.add_argument("--model", help="with --plan: one or more, with commas between; people get them in turn")
     p.add_argument("--effort", default="low")
     p.add_argument("--limit", type=float, default=5.0, help="pause when this many dollars are spent")
     p.add_argument("--port", type=int, default=8797)
     p.add_argument("--plan", action="store_true", help="run the agents as Claude Code on the Claude plan")
-    p.add_argument("--parallel", type=int, default=3, help="with --plan: Claude Code processes at once")
+    p.add_argument("--parallel", type=int, default=24, help="with --plan: at most this many Claude Code processes at once; fewer while memory is short")
     p.add_argument("--week-stop", type=float, default=80, help="with --plan: pause at this percent of the weekly limit")
     p.add_argument("--test", action="store_true", help="free random agents, no model calls")
     p.add_argument("--play", action="store_true", help="start at once instead of waiting for Start")

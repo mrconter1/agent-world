@@ -2,6 +2,7 @@
 the person's whole prompt. Only a few run at once, since every process takes memory."""
 
 import asyncio
+import ctypes
 import json
 import os
 import shutil
@@ -13,7 +14,20 @@ from agents import SYSTEM, TOOLS, AgentError
 PREFIX = "mcp__world__"
 # Dollars per million tokens: input, cache write (1 h), cache read, output. Only to show what the
 # same tokens would have cost; the plan itself is not billed per token.
-PRICES = {"claude-sonnet-5-6": (2, 4, .1, 10), "claude-opus-5-6": (4, 8, .2, 20)}
+PRICES = {"claude-sonnet-5-6": (2, 4, .1, 10), "claude-opus-5-6": (4, 8, .2, 20), "claude-haiku-5-5": (.1, .2, .01, .5)}
+LONG = {"claude-haiku-5-5": (100_000, 5)}  # from this many tokens in the prompt, everything costs this many times more
+FREE_GB = 1.0  # no new process is started while the computer has less free memory than this
+
+
+def free_memory_gb():
+    if os.name != "nt":
+        return 99
+    class Memory(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(f"v{i}", ctypes.c_ulonglong) for i in range(7)]
+    m = Memory()
+    m.size = ctypes.sizeof(m)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return m.v1 / 2 ** 30
 
 
 def find_claude():
@@ -81,7 +95,8 @@ def parse_output(lines, model):
     u = result.get("usage") or {}
     new, wrote = u.get("input_tokens", 0), u.get("cache_creation_input_tokens", 0)
     read, out = u.get("cache_read_input_tokens", 0), u.get("output_tokens", 0)
-    p = PRICES.get(model, (0, 0, 0, 0))
+    p, (long, times) = PRICES.get(model, (0, 0, 0, 0)), LONG.get(model, (0, 1))
+    p = [x * times for x in p] if new + wrote + read > long else p
     message = {"role": "assistant", "content": "\n".join(texts) or None}
     if calls:
         message["tool_calls"] = calls
@@ -95,7 +110,7 @@ def parse_output(lines, model):
 class ClaudeCodeBrain:
     def __init__(self, folder, port, model="claude-sonnet-5-6", effort="low", parallel=3, week_stop=.8):
         self.cli_model, self.effort, self.week_stop, self.week = model, effort, week_stop, None
-        self.model = "claude-code/" + model
+        self.model, self.busy = "claude-code/" + model, 0
         self.exe, self.port, self.slots = find_claude(), port, asyncio.Semaphore(parallel)
         self.cwd = os.path.join(folder, "cwd")
         # The plan's own sign-in, and nothing inherited from a Claude Code session that started us.
@@ -109,12 +124,12 @@ class ClaudeCodeBrain:
         if self.week is not None and self.week >= self.week_stop:
             return f"{self.week:.0%} of the weekly Claude limit is used; this world stops at {self.week_stop:.0%}."
 
-    async def _run(self, blocks):
+    async def _run(self, blocks, model):
         text = json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"
         os.makedirs(self.cwd, exist_ok=True)
         config = {"mcpServers": {"world": {"type": "http", "url": f"http://127.0.0.1:{self.port}/mcp"}}}
         p = await asyncio.create_subprocess_exec(
-            self.exe, "-p", "--model", self.cli_model, "--effort", self.effort,
+            self.exe, "-p", "--model", model, "--effort", self.effort,
             "--system-prompt", SYSTEM, "--tools", "", "--setting-sources", "",
             "--settings", '{"showThinkingSummaries": true}', "--disable-slash-commands",
             "--strict-mcp-config", "--mcp-config", json.dumps(config), "--allowedTools", PREFIX + "*",
@@ -129,24 +144,29 @@ class ClaudeCodeBrain:
         finally:
             if p.returncode is None:
                 p.kill()
-        message, usage, week, error = parse_output(out.decode("utf-8", "replace").splitlines(), self.cli_model)
+        message, usage, week, error = parse_output(out.decode("utf-8", "replace").splitlines(), model)
         if week is not None:
-            self.week = max(week, self.week or 0)
+            self.week = week
         if error:
             raise AgentError(f"{error} {err.decode('utf-8', 'replace')[:200]}".strip())
         return message, usage
 
-    async def think(self, blocks, name):
+    async def think(self, blocks, name, model=None):
         async with self.slots:
+            while self.busy >= 3 and free_memory_gb() < FREE_GB:  # three always run, more only when there is room
+                await asyncio.sleep(.3)
             if self.blocked():
                 raise AgentError(self.blocked())
+            self.busy += 1
             try:
-                return await self._run(blocks)
+                return await self._run(blocks, model or self.cli_model)
             except AgentError as e:
                 if "limit" in str(e).lower():
                     raise
                 await asyncio.sleep(3)
-                return await self._run(blocks)
+                return await self._run(blocks, model or self.cli_model)
+            finally:
+                self.busy -= 1
 
     async def close(self):
         pass

@@ -1,356 +1,396 @@
 import asyncio
 import json
 import math
+import os
 import tempfile
 import unittest
-from unittest import mock
 
-from agents import AgentError, FakeBrain, history_line, parse_action
+from agents import FakeBrain, build_prompt, parse_action
 from claude_code import parse_output
+from names import make_names
 from sim import Sim
-from world import World
+from world import (CHILD_ENERGY, DAY, HARVEST_FOOD, MAX_AGE, MAX_ENERGY, MAX_WATER, NIGHT, RIPE_AT, SLOTS, World, check_things, count)
+
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "things.json"), encoding="utf-8") as f:
+    THINGS = check_things(json.load(f))
 
 
-def do(body="wait", voice=None, **kw):
-    return {"body": {"tool": body, **kw}, "voice": {"tool": voice[0], "text": voice[1]} if voice else None}
-
-
-def bag(ripe=0, stone=0, seed=0):
-    return {"ripe_food": ripe, "seed": seed, "stone": stone}
+def do(tool, slot=None, voice=None, **more):
+    return {"body": {"tool": tool, **more}, "voice": voice, "slot": slot}
 
 
 def mv(d):
     return do("move", direction=d)
 
 
+def world(**pos):
+    """An empty endless plain with these people on it."""
+    w = World(THINGS, len(pos), 1, area=60)
+    for k in ("ground", "plants", "piles", "chests", "fires", "regrow", "worn", "animals"):
+        getattr(w, k).clear()
+    w._make_land = lambda *_: None
+    for old, (new, p) in zip(list(w.pos), pos.items()):
+        for d in (w.pos, w.energy, w.water, w.bag, w.hand, w.knows, w.born):
+            d[new] = d.pop(old)
+        w.pos[new], w.born[new] = p, 1
+    return w
+
+
+def bag(w, n, **things):
+    w.bag[n] = [[k, v, w._new(k)] for k, v in things.items()] + [None] * (SLOTS - len(things))
+
+
+def beast(w, kind, p, **more):
+    i = w.next_animal
+    w.animals[i] = {"kind": kind, "p": p, "health": THINGS["animals"][kind]["health"], "tired": 0, "fed": 0, "angry": None, **more}
+    w.next_animal += 1
+    return i
+
+
 class WorldTest(unittest.TestCase):
-    def world(self, **pos):
-        w = World(100, 1)
-        w.pos, w.energy, w.ground, w.plants = dict(pos), {n: 100 for n in pos}, {}, {}
-        w.bag, w.born = {n: bag() for n in pos}, {n: 1 for n in pos}
-        return w
+    def test_same_seed_same_world(self):
+        a, b = World(THINGS, 10, 5), World(THINGS, 10, 5)
+        for _ in range(5):
+            a.step({n: mv("up") for n in a.pos})
+            b.step({n: mv("up") for n in b.pos})
+        self.assertEqual(json.dumps(a.save()), json.dumps(b.save()))
 
-    def test_start_is_spread_out_in_the_middle(self):
-        w = World(250, 25)
-        self.assertEqual(len({((x - 75) // 20, (y - 75) // 20) for x, y in w.pos.values()}), 25)
-        self.assertTrue(all(75 <= c < 175 for p in w.pos.values() for c in p))
-        self.assertEqual(len(set(World(100, 2000).pos.values())), 2000)
+    def test_land_does_not_depend_on_who_comes_first(self):
+        a, b = World(THINGS, 1, 5), World(THINGS, 1, 5)
+        for w, places in (a, [(500, 500), (560, 500)]), (b, [(560, 500), (500, 500)]):
+            for p in places:
+                w._make_land([p], 10)
+        self.assertEqual({p: k for p, k in a.ground.items() if p[0] > 480}, {p: k for p, k in b.ground.items() if p[0] > 480})
 
-    def test_edge_stone_standing_person_and_swap_block(self):
-        w = self.world(A=(0, 0), B=(5, 5), C=(6, 5), D=(20, 20), E=(21, 20), F=(30, 30))
-        w.ground = {(31, 30): "stone"}
-        r = w.step({"A": mv("left"), "B": mv("right"), "C": do(), "D": mv("right"), "E": mv("left"), "F": mv("right")})
-        self.assertEqual([r[n]["ok"] for n in "ABCDEF"], [False, False, True, False, False, False])
+    def test_land_grows_where_people_go(self):
+        w = World(THINGS, 1, 1)
+        n = next(iter(w.pos))
+        w.pos[n] = (-3000, 4000)
+        w.step({})
+        self.assertTrue(any(math.dist(p, w.pos[n]) < 60 for p in w.ground))
 
-    def test_following_works_and_blocked_chain_stays(self):
-        w = self.world(A=(5, 5), B=(6, 5))
-        w.step({"A": mv("right"), "B": mv("right")})
-        self.assertEqual(w.pos, {"A": (6, 5), "B": (7, 5)})
-        w = self.world(A=(98, 5), B=(99, 5))
-        w.step({"A": mv("right"), "B": mv("right")})
-        self.assertEqual(w.pos, {"A": (98, 5), "B": (99, 5)})
-
-    def test_same_square_and_same_food_have_one_winner(self):
-        w = self.world(A=(5, 5), B=(7, 5))
-        r = w.step({"A": mv("right"), "B": mv("left")})
-        self.assertEqual(sorted([r["A"]["ok"], r["B"]["ok"]]), [False, True])
-        w = self.world(A=(5, 5), B=(7, 5))
-        w.ground = {(6, 5): "ripe_food"}
-        r = w.step({"A": do("pick_up", direction="right"), "B": do("pick_up", direction="left")})
-        self.assertEqual(sorted([r["A"]["ok"], r["B"]["ok"]]), [False, True])
-        self.assertEqual((w.bag["A"]["ripe_food"] + w.bag["B"]["ripe_food"], w.ground), (1, {}))
-
-    def test_seeing_distances_and_stone_blocks_the_view(self):
-        w = self.world(A=(50, 50), B=(80, 50), C=(50, 81), D=(50, 40), E=(53, 47))
-        w.ground = {(50, 45): "stone", (50, 43): "ripe_food", (50, 60): "ripe_food", (61, 50): "ripe_food", (50, 50): "ripe_food"}
-        see = w.observe("A")["you_see"]
-        self.assertEqual(see, {"people": [{"name": "E", "x": 53, "y": 47}, {"name": "B", "x": 80, "y": 50}],
-                               "ripe_food": [[50, 50], [50, 60]], "stone": [[50, 45]]})
-
-    def test_seeing_is_mutual(self):
-        w = World(100, 60, seed=4)
-        sees = {(a, p["name"]) for a in w.pos for p in w.observe(a)["you_see"]["people"]}
-        self.assertTrue(len(sees) > 100)
-        self.assertEqual(sees, {(b, a) for a, b in sees})
-
-    def test_end_of_the_world_is_seen(self):
-        w = self.world(A=(3, 95), B=(50, 50))
-        self.assertEqual(w.observe("A")["you_see"]["world_ends_at"], ["x=0", "y=99"])
-        self.assertNotIn("world_ends_at", w.observe("B")["you_see"])
-
-    def test_talking_is_free(self):
-        w = self.world(A=(5, 5))
-        w.step({"A": do(voice=("shout", "x"))})
-        self.assertEqual(w.energy["A"], 99)
-
-    def test_whisper_say_shout_ranges(self):
-        for how, heard in (("whisper", "B"), ("say", "BC"), ("shout", "BCD")):
-            w = self.world(A=(0, 0), B=(1, 1), C=(0, 10), D=(30, 0), E=(31, 0))
-            r = w.step({"A": do(voice=(how, "x"))})
-            self.assertEqual("".join(n for n in "BCDE" if r[n]["heard"]), heard)
-
-    def test_carrying_eating_breaking_placing(self):
-        w = self.world(A=(5, 5))
-        w.ground = {(5, 5): "ripe_food", (6, 5): "stone"}
-        w.energy["A"] = 50
-        eat = do("eat", item="ripe_food")
-        for act, energy, carried in ((do("pick_up", direction="here"), 49, bag(1)), (do("break", direction="right"), 44, bag(1, 1)),
-                                     (eat, 63, bag(0, 1)), (eat, 62, bag(0, 1)), (do("place", direction="up"), 60, bag())):
-            w.step({"A": act})
-            self.assertEqual((w.energy["A"], w.bag["A"]), (energy, carried))
-        self.assertEqual(w.ground, {(5, 4): "stone"})
-
-    def test_inventory_limit_giving_and_placing_on_people(self):
-        w = self.world(A=(5, 5), B=(6, 5))
-        w.ground, w.bag["A"], w.bag["B"] = {(5, 4): "ripe_food"}, bag(20, 21), bag(48)
-        give = do("give", direction="right", item="ripe_food", amount=2)
-        for act, ok in ((do("pick_up", direction="up"), False), (do("place", direction="right"), False),
-                        (do("place", direction="up"), False), (give, True), (give, False)):
-            self.assertEqual(w.step({"A": act})["A"]["ok"], ok)
-        self.assertEqual((w.bag["A"], w.bag["B"]), (bag(18, 21), bag(50)))
-
-    def test_plants_ripen_spread_and_wither(self):
-        w = self.world(A=(5, 5))
-        w.ground, w.plants, stages = {(50, 50): "small_food"}, {(50, 50): 1}, {}
-        for _ in range(185):
-            w.energy["A"] = 100
-            stages.setdefault(w.ground.get((50, 50)), w.turn)
-            w.step({})
-        self.assertEqual(stages, {"small_food": 1, "half_grown_food": 31, "ripe_food": 61, None: 181})
-        w = self.world(A=(5, 5))
-        w.plants = {(x, y): 1 for x in range(20, 99, 6) for y in range(20, 99, 6)}
-        w.ground = dict.fromkeys(w.plants, "small_food")
-        first = len(w.plants)
-        for _ in range(101):
-            w.step({})
-        self.assertTrue(.3 < len(w.plants) / first - 1 < .7)
-        self.assertEqual(w.ground.keys(), w.plants.keys())
-
-    def test_harvest_seeds_planting_and_unripe(self):
-        got = set()
-        for turn in range(1, 30):
-            w = self.world(A=(5, 5))
-            w.turn, w.ground, w.plants = turn, {(6, 5): "ripe_food", (4, 5): "half_grown_food", (5, 6): "ripe_food"}, {(6, 5): turn - 70, (4, 5): turn - 40}
-            w.step({"A": do("pick_up", direction="right")})
-            got.add(w.bag["A"]["seed"])
-            before = dict(w.bag["A"])
-            self.assertEqual(before["ripe_food"], 2)
-            self.assertTrue(w.step({"A": do("pick_up", direction="left")})["A"]["ok"])  # unripe: gone, nothing gained
-            self.assertEqual((w.bag["A"], w.ground.get((4, 5)), (4, 5) in w.plants), (before, None, False))
-            w.step({"A": do("pick_up", direction="down")})  # loose food has no seeds
-            self.assertEqual(w.bag["A"], {**before, "ripe_food": 3})
-        self.assertEqual(got, {1, 2})
-        w.step({"A": do("plant", direction="right")})
-        self.assertEqual((w.ground, w.bag["A"]["seed"]), ({(6, 5): "small_food"}, before["seed"] - 1))
-        self.assertFalse(w.step({"A": do("plant", direction="right")})["A"]["ok"])
-        for _ in range(60):
-            w.step({})
-        self.assertEqual(w.ground, {(6, 5): "ripe_food"})
-        w.bag["A"], w.energy["A"] = bag(49, 0, 0), 100
-        w.step({"A": do("pick_up", direction="right")})  # room for one food, no slot for the seeds
-        self.assertEqual(w.bag["A"], bag(50))
-
-    def test_trade_needs_both_and_is_all_or_nothing(self):
-        def trade(way, a, b):
-            return do("trade", direction=way, give_item=a[0], give_amount=a[1], get_item=b[0], get_amount=b[1])
-        food, stone = ("ripe_food", 2), ("stone", 3)
-        w = self.world(A=(5, 5), B=(6, 5), C=(7, 5))
-        w.bag["A"], w.bag["B"] = bag(4), bag(0, 6)
-        self.assertFalse(w.step({"A": trade("right", food, stone)})["A"]["done"])
-        self.assertEqual(w.observe("B")["offers_to_you"], [{"from": "A", "offer": "trade", "you_get": "2 ripe_food",
-                                                             "you_give": "3 stone", "open_for_turns": 3}])
-        self.assertNotIn("offers_to_you", w.observe("C"))
-        self.assertFalse(w.step({"B": trade("left", ("stone", 2), food)})["B"]["done"])  # other terms
-        r = w.step({"B": trade("left", stone, food)})
-        self.assertTrue(r["B"]["done"])
-        self.assertEqual((w.bag["A"], w.bag["B"]), (bag(2, 3), bag(2, 3)))
-        self.assertEqual((r["A"]["saw"], r["C"]["saw"]), (["B traded 3 stone for 2 ripe_food with you"], ["B traded 3 stone for 2 ripe_food with A"]))
-        self.assertFalse(w.step({"B": trade("left", stone, food)})["B"]["done"])  # the offer is used up
-        w.offers = {}
-        r = w.step({"A": trade("right", food, stone), "B": trade("left", stone, food)})  # both at once
-        self.assertEqual((r["A"]["done"] + r["B"]["done"], w.bag["A"], w.bag["B"]), (1, bag(0, 6), bag(4)))
-        w.step({"A": trade("right", ("stone", 1), ("ripe_food", 1))})
+    def test_saved_world_goes_on_the_same(self):
+        a = World(THINGS, 20, 3)
         for _ in range(3):
+            a.step({n: mv("left") for n in a.pos})
+        b = World.load(json.loads(json.dumps(a.save())), THINGS)
+        for _ in range(5):
+            a.step({n: mv("down") for n in a.pos})
+            b.step({n: mv("down") for n in b.pos})
+        self.assertEqual(json.dumps(a.save()), json.dumps(b.save()))
+
+    def test_moving(self):
+        w = world(A=(0, 0), B=(1, 0), C=(5, 5), D=(7, 5), E=(0, 9))
+        w.ground[0, 8] = "rock"
+        r = w.step({"A": mv("right"), "B": mv("right"), "C": mv("right"), "D": mv("left"), "E": mv("up")})
+        self.assertEqual((w.pos["A"], w.pos["B"], w.pos["E"]), ((1, 0), (2, 0), (0, 9)))
+        self.assertEqual(r["C"]["ok"] + r["D"]["ok"], 1)
+        r = w.step({"A": mv("right"), "B": mv("left")})
+        self.assertFalse(r["A"]["ok"] or r["B"]["ok"])
+
+    def test_thirst_and_drinking(self):
+        w = world(A=(0, 0), B=(9, 9))
+        w.water["A"], w.water["B"] = 5, 1
+        w.ground[1, 0] = "water"
+        r = w.step({"A": do("drink"), "B": do("wait")})
+        self.assertEqual(w.water["A"], MAX_WATER)
+        self.assertTrue(r["B"]["gone"])
+        self.assertIn("you died of thirst", r["B"]["saw"])
+
+    def test_jug_carries_water(self):
+        w = world(A=(0, 0))
+        bag(w, "A", jug=1)
+        self.assertFalse(w.step({"A": do("drink")})["A"]["ok"])
+        w.ground[1, 0] = "water"
+        w.step({"A": do("use", direction="right")})
+        w.ground.clear()
+        for left in (2, 1, 0):
+            self.assertTrue(w.step({"A": do("drink")})["A"]["ok"])
+            self.assertEqual(w.held("A")[2], left)
+        self.assertFalse(w.step({"A": do("drink")})["A"]["ok"])
+
+    def test_harvest_plant_and_grow(self):
+        w = world(A=(0, 0))
+        w.ground[1, 0], w.plants[1, 0] = "ripe_food", 1 - RIPE_AT
+        w.ground[0, 1], w.plants[0, 1] = "small_food", 1
+        w.step({"A": do("use", direction="right")})
+        self.assertEqual(count(w.bag["A"], "ripe_food"), HARVEST_FOOD)
+        seeds = count(w.bag["A"], "seed")
+        self.assertIn(seeds, (1, 2))
+        w.step({"A": do("use", direction="down")})
+        self.assertEqual((count(w.bag["A"], "ripe_food"), count(w.bag["A"], "seed")), (HARVEST_FOOD, seeds))
+        w.step({"A": do("place", slot=2, direction="left")})
+        self.assertEqual(w.ground[-1, 0], "small_food")
+
+    def test_tilled_soil_ripens_faster(self):
+        w = world(A=(0, 0))
+        bag(w, "A", hoe=1, seed=2)
+        w.step({"A": do("use", direction="right")})
+        w.step({"A": do("place", slot=2, direction="right")})
+        w.step({"A": do("place", direction="left")})
+        for _ in range(RIPE_AT // 2):
+            w.energy["A"] = 100
             w.step({})
-        self.assertNotIn("offers_to_you", w.observe("B"))
-        self.assertFalse(w.step({"B": trade("left", ("ripe_food", 1), ("stone", 1))})["B"]["done"])  # too late
+        self.assertEqual((w.ground[1, 0], w.ground[-1, 0]), ("ripe_food", "half_grown_food"))
+        w.step({"A": do("use", direction="right")})
+        self.assertEqual(w.ground[1, 0], "tilled_soil")
 
-    def test_hitting_kills_and_drops_everything(self):
-        w = self.world(A=(5, 5), B=(6, 5), C=(20, 5), D=(60, 5))
-        w.energy["B"], w.bag["B"] = 16, bag(3, 2)
-        r = w.step({"A": do("hit", direction="right"), "B": mv("right")})  # stepping away doesn't help
-        self.assertEqual((r["C"]["saw"], r["D"]["saw"]), (["A hit B", "B died from being hit"], []))
-        self.assertEqual((w.energy["A"], sorted(w.pos)), (96, ["A", "C", "D"]))
-        self.assertEqual(sorted(w.ground.values()), ["ripe_food"] * 3 + ["stone"] * 2)
-        self.assertNotIn(w.ground.get((5, 5)), ["stone"])
-        self.assertEqual(w.plants, {})
+    def test_tools_break_things_faster_and_wear_out(self):
+        for tool, turns in (None, 6), ("axe", 2):
+            w = world(A=(0, 0))
+            w.ground[1, 0] = "tree"
+            if tool:
+                bag(w, "A", **{tool: 1})
+            for i in range(turns):
+                self.assertEqual(w.ground.get((1, 0)), "tree", (tool, i))
+                w.step({"A": do("use", direction="right")})
+            self.assertNotIn((1, 0), w.ground)
+            self.assertGreaterEqual(count(w.bag["A"], "wood"), 2)
+        self.assertEqual(w.held("A")[2], THINGS["items"]["axe"]["uses"] - 2)
+        w.held("A")[2], w.ground[1, 0] = 1, "tree"
+        self.assertIn("Your axe broke", w.step({"A": do("use", direction="right")})["A"]["saw"])
+        self.assertIsNone(w.held("A"))
 
-    def test_night_sleep_and_waking(self):
-        w = self.world(A=(50, 50), B=(51, 50), C=(57, 50))
-        w.energy["A"], w.ground = 50, {(50, 53): "ripe_food"}
-        self.assertFalse(w.step({"A": do("sleep")})["A"]["ok"])
-        self.assertEqual(w.energy["A"], 49)
-        w.turn = 81
-        self.assertEqual((w.observe("A")["morning_in"], [p["name"] for p in w.observe("A")["you_see"]["people"]],
-                          "ripe_food" in w.observe("A")["you_see"]), (20, ["B"], False))
-        w.step({"A": do("sleep"), "B": do("sleep")})
-        r = w.step({"A": mv("up"), "C": do(voice=("shout", "x"))})  # asleep: doesn't move, doesn't hear
-        self.assertEqual((w.pos["A"], w.energy["A"], r["A"]["heard"], w.asleep), ((50, 50), 51, [], {"A", "B"}))
-        w.asleep.discard("B")
-        r = w.step({"B": do("hit", direction="left")})
-        self.assertEqual((r["A"]["saw"], w.asleep, w.energy["A"]), (["B hit you"], set(), 37))
-        w.step({"A": do("sleep")})
-        while w.turn < 101:
-            self.assertEqual(w.asleep, {"A"})
-            w.step({})
-        self.assertEqual(w.asleep, set())
+    def test_crafting(self):
+        w = world(A=(0, 0))
+        bag(w, "A", stone=5, fibre=5, resin=2)
+        t = lambda **k: do("craft", things=[{"item": i, "amount": n} for i, n in k.items()])
+        for things, says in (dict(stone=1, resin=1), "Nothing"), (dict(stone=2, fibre=2, resin=1), "almost"), (dict(stone=9), "don't have"):
+            r = w.step({"A": t(**things)})["A"]
+            self.assertFalse(r["ok"])
+            self.assertIn(says, r["saw"][0])
+            self.assertEqual(count(w.bag["A"], "stone"), 5)
+        r = w.step({"A": t(stone=2, fibre=3, resin=1)})["A"]
+        self.assertTrue(r["ok"])
+        self.assertIn("You made 1 axe. axe: Fells", r["saw"][0])
+        self.assertEqual((count(w.bag["A"], "stone"), count(w.bag["A"], "axe")), (3, 1))
 
-    def test_children(self):
-        w = self.world(A=(5, 5), B=(6, 5))
-        w.named = 25
+    def test_no_recipe_or_thing_is_given_away_in_the_prompt(self):
+        text = build_prompt("A", [], {})[0]["text"].lower()
+        for r in THINGS["recipes"]:
+            self.assertNotIn(r["makes"], text)
+
+    def test_holding_a_thing_tells_what_it_does_once(self):
+        w = world(A=(0, 0), B=(1, 0))
+        bag(w, "A", spear=1)
+        self.assertTrue(any("spear: A hit" in s for s in w.step({"A": do("give", direction="right", amount=1)})["B"]["saw"]))
+        self.assertFalse(any("spear: A hit" in s for s in w.step({})["B"]["saw"]))
+
+    def test_piles_are_picked_up_on_their_own_square(self):
+        w = world(A=(0, 0))
+        w._pile((1, 0), "wood", 7)
+        self.assertEqual(w.observe("A")["you_see"]["things_on_the_ground"], [{"x": 1, "y": 0, "things": "7 wood"}])
+        pick = do("pick_up", item="wood", amount=5)
+        self.assertFalse(w.step({"A": pick})["A"]["ok"])
+        w.step({"A": mv("right")})
+        self.assertTrue(w.step({"A": pick})["A"]["ok"])
+        self.assertEqual((count(w.bag["A"], "wood"), w.piles[1, 0]), (5, [["wood", 2, None]]))
+        w.step({"A": do("drop", amount=5)})
+        self.assertEqual(w.piles[1, 0], [["wood", 7, None]])
+
+    def test_full_slots_spill_on_the_ground(self):
+        w = world(A=(0, 0))
+        w.bag["A"] = [["stone", 10, None] for _ in range(SLOTS)]
+        w.ground[1, 0], w.plants[1, 0] = "ripe_food", -RIPE_AT
+        w.step({"A": do("use", direction="right")})
+        self.assertEqual(count(w.piles[0, 0], "ripe_food"), HARVEST_FOOD)
+
+    def test_chest_and_theft(self):
+        w = world(A=(0, 0), B=(2, 0))
+        bag(w, "A", chest=1, ripe_food=3)
+        w.step({"A": do("place", direction="right")})
+        w.step({"A": do("put_in", slot=2, direction="right", amount=3)})
+        self.assertEqual(w.observe("B")["you_see"]["next_to_you"], [{"x": 1, "y": 0, "holds": "3 ripe_food"}])
+        w.step({"B": do("take_out", direction="left", item="ripe_food", amount=2)})
+        self.assertEqual((count(w.bag["B"], "ripe_food"), count(w.chests[1, 0], "ripe_food")), (2, 1))
+        for _ in range(3):
+            w.step({"A": do("use", direction="right")})
+        self.assertEqual((w.chests, w.piles[1, 0], count(w.bag["A"], "chest")), ({}, [["ripe_food", 1, None]], 1))
+
+    def test_door_lets_people_through_but_not_animals(self):
+        w = world(A=(0, 0))
+        w.ground[1, 0] = "door"
+        self.assertTrue(w.blocked((1, 0), animal=True))
+        self.assertFalse(w.visible((0, 0), (2, 0)))
+        self.assertTrue(w.step({"A": mv("right")})["A"]["ok"])
+
+    def test_bed_and_fire(self):
+        w = world(A=(0, 0), B=(20, 0))
+        w.turn, w.ground[0, 0] = DAY + 1, "bed"
+        w.energy.update(A=50, B=50)
+        w.step({n: do("sleep") for n in w.pos})
+        self.assertEqual(w.energy, {"A": 53, "B": 51})
+        bag(w, "A", campfire=1, raw_meat=1)
+        w.asleep = set()
+        w.step({"A": do("place", direction="right")})
+        self.assertGreater(w.sight((0, 0)), w.sight((20, 0)))
+        w.step({"A": do("craft", things=[{"item": "raw_meat", "amount": 1}])})
+        self.assertEqual(count(w.bag["A"], "cooked_meat"), 1)
+        w.energy["A"], w.turn = 100, w.fires[1, 0]
+        w.step({})
+        self.assertNotIn((1, 0), w.ground)
+        self.assertGreaterEqual(count(w.piles[1, 0], "ash"), 1)
+
+    def test_give_and_trade(self):
+        w = world(A=(0, 0), B=(1, 0))
+        bag(w, "A", wood=4)
+        bag(w, "B", stone=3)
+        w.step({"A": do("give", direction="right", amount=1)})
+        self.assertEqual(count(w.bag["B"], "wood"), 1)
+        w.step({"A": do("trade", direction="right", give_item="wood", give_amount=2, get_item="stone", get_amount=3)})
+        self.assertEqual(w.observe("B")["offers_to_you"][0]["you_get"], "2 wood")
+        r = w.step({"B": do("trade", direction="left", give_item="stone", give_amount=3, get_item="wood", get_amount=2)})
+        self.assertTrue(r["B"]["done"])
+        self.assertEqual((count(w.bag["A"], "stone"), count(w.bag["B"], "wood"), count(w.bag["B"], "stone")), (3, 3, 0))
+
+    def test_hitting_people_and_reach(self):
+        w = world(A=(0, 0), B=(2, 0))
+        self.assertFalse(w.step({"A": do("hit", direction="right")})["A"]["ok"])
+        bag(w, "A", spear=1)
+        w.energy["B"] = 25
+        bag(w, "B", stone=2)
+        self.assertEqual(w.observe("B")["you_see"]["people"][0]["holding"], "spear")
+        r = w.step({"A": do("hit", direction="right")})
+        self.assertTrue(r["B"]["gone"])
+        self.assertEqual(w.piles[2, 0], [["stone", 2, None]])
+
+    def test_killed_animals_drop_things(self):
+        w = world(A=(0, 0))
+        i = beast(w, "sheep", (1, 0), health=10)
+        w.step({"A": do("hit", direction="right")})
+        self.assertNotIn(i, w.animals)
+        self.assertGreaterEqual(count(w.piles[1, 0], "raw_meat"), 2)
+
+    def test_deer_flees_and_boar_strikes_back(self):
+        w = world(A=(0, 0))
+        deer = beast(w, "deer", (4, 0))
+        w.step({})
+        self.assertGreater(math.dist(w.animals[deer]["p"], (0, 0)), 4)
+        w.animals.clear()
+        w.energy["A"] = MAX_ENERGY
+        beast(w, "boar", (1, 0))
+        r = w.step({"A": do("hit", direction="right")})
+        self.assertIn("a boar attacked you", r["A"]["saw"])
+        self.assertEqual(w.energy["A"], MAX_ENERGY - 4 - THINGS["animals"]["boar"]["damage"])
+
+    def test_wolves_hunt_the_lonely_at_night_but_shun_fire_and_groups(self):
+        def energy_lost(fire=False, others=0, night=True):
+            pos = {"A": (0, 0), **{f"P{i}": (0, 1 + i) for i in range(others)}}
+            w = world(**pos)
+            w.turn = (DAY if night else 0) + 1 + 1000
+            w.born = {n: w.turn for n in w.pos}
+            if fire:
+                w.ground[1, 0], w.fires[1, 0] = "campfire", 9999
+            for x in (7, 8, 9):
+                beast(w, "wolf", (x, 0))
+            for _ in range(6):
+                w.step({})
+            return 100 - w.energy.get("A", 0) - 6
+        self.assertGreater(energy_lost(), 0)
+        self.assertEqual((energy_lost(fire=True), energy_lost(others=3), energy_lost(night=False)), (0, 0, 0))
+
+    def test_child(self):
+        w = world(A=(0, 0), B=(1, 0))
         w.step({"A": do("have_child", direction="right")})
         r = w.step({"B": do("have_child", direction="left")})
-        self.assertEqual((w.energy["A"], w.energy["B"], w.energy["Alva"]), (73, 74, 50))
-        self.assertEqual((w.parents, w.age("Alva"), r["A"]["saw"]), ({"Alva": ["B", "A"]}, 0, ["Alva was born, child of B and you"]))
-        self.assertEqual(len(set(w.pos.values())), 3)
-        w.energy["A"] = 49
-        w.step({"B": do("have_child", direction="left")})
-        self.assertFalse(w.step({"A": do("have_child", direction="right")})["A"]["ok"])
+        self.assertTrue(r["B"]["done"])
+        child = next(n for n in w.pos if n not in "AB")
+        self.assertEqual((w.energy[child], w.water[child], w.parents[child]), (CHILD_ENERGY, MAX_WATER, ["B", "A"]))
+        self.assertEqual(w.energy["B"], 100 - 1 - 25)
 
     def test_old_age(self):
-        w = self.world(A=(5, 5), B=(50, 50))
-        w.turn, w.born["B"] = 249, 100
-        self.assertEqual((w.observe("A")["age"], w.observe("A")["turns_left_to_live"]), (248, 2))
-        self.assertFalse(w.step({})["A"]["gone"])
-        self.assertTrue(w.step({})["A"]["gone"])
-        self.assertEqual(w.events[0]["text"], "{0} died of old age")
-        ages = sorted(World().age(n) for n in World().pos)
-        self.assertEqual((ages[0], ages[-1], len(set(ages))), (0, 100, 25))
+        w = world(A=(0, 0))
+        w.born["A"] = 1 - (MAX_AGE - 1)
+        self.assertIn("you died of old age", w.step({})["A"]["saw"])
 
-    def test_death(self):
-        w = self.world(A=(5, 5), B=(9, 9))
-        w.energy["A"] = 2
-        self.assertTrue(w.step({"A": mv("up")})["A"]["gone"])
-        self.assertEqual(list(w.pos), ["B"])
+    def test_trees_grow_back(self):
+        w = world(A=(0, 0))
+        w.regrow[3, 3] = [2, "tree"]
+        w.step({})
+        self.assertNotIn((3, 3), w.ground)
+        w.step({})
+        self.assertEqual(w.ground[3, 3], "tree")
 
-    def test_ground_is_mixed_and_off_people(self):
-        w = World()
-        kinds = list(w.ground.values())
-        self.assertTrue(250 < len(kinds) - kinds.count("stone") < 450 and 1200 < kinds.count("stone") < 4500, (kinds.count("ripe_food"), kinds.count("stone")))
-        self.assertFalse(w.ground.keys() & set(w.pos.values()))
+    def test_sight_is_the_same_both_ways(self):
+        w = World(THINGS, 30, 2)
+        people = list(w.pos.values())
+        self.assertTrue(all(w.visible(a, b) == w.visible(b, a) for a in people for b in people))
+
+    def test_names_are_unique(self):
+        self.assertEqual(len(set(make_names(400))), 400)
+
+    def test_bad_things_are_refused(self):
+        for change in (lambda t: t["recipes"].append({"makes": "rocket", "from": {"wood": 1}}),
+                       lambda t: t["recipes"].append({"makes": "axe", "from": {"wood": 0}}),
+                       lambda t: t["recipes"].append(t["recipes"][0]), lambda t: t["animals"]["wolf"].pop("speed"),
+                       lambda t: t["squares"].pop("water")):
+            t = json.loads(json.dumps(THINGS))
+            change(t)
+            with self.assertRaises((ValueError, KeyError)):
+                check_things(t)
+
+    def test_parsing_answers(self):
+        def msg(*calls):
+            return {"tool_calls": [{"function": {"name": n, "arguments": json.dumps(a)}} for n, a in calls]}
+        a = parse_action(msg(("select_slot", {"slot": "3"}), ("give", {"direction": "up", "amount": "2"}), ("say", {"text": "Hi"})))
+        self.assertEqual((a["slot"], a["body"], a["voice"]), (3, {"tool": "give", "direction": "up", "amount": 2}, {"tool": "say", "text": "Hi"}))
+        a = parse_action(msg(("craft", {"things": '[{"item": "wood", "amount": 2}]'})))
+        self.assertEqual(a["body"]["things"], [{"item": "wood", "amount": 2}])
+        for bad in ("move", {"direction": "north"}), ("craft", {"things": []}), ("craft", {"things": [{"item": "wood"}]}), ("give", {"direction": "up", "amount": 99}):
+            self.assertEqual(parse_action(msg(bad))["body"]["tool"], "wait")
 
 
-class SimTest(unittest.IsolatedAsyncioTestCase):
-    async def test_history_only_grows_and_run_resumes(self):
+class SimTest(unittest.TestCase):
+    def test_run_resume_and_live_change(self):
         with tempfile.TemporaryDirectory() as d:
-            s = Sim(FakeBrain(), d)
-            await s.step()
-            before = s.prompt("Anna")[:-1]
-            self.assertIn("# Wiki", before[0]["text"])
-            for _ in range(6):
-                await s.step()
-            after = s.prompt("Anna")
-            strip = lambda bs: [b["text"] for b in bs]
-            self.assertEqual(strip(after)[:len(before)], strip(before))
-            self.assertEqual([i for i, b in enumerate(after) if "cache_control" in b], [len(after) - 2])
-            r = Sim(FakeBrain(), d)
-            self.assertEqual((r.history, r.world.pos, r.world.turn, r.heard), (s.history, s.world.pos, 8, s.heard))
-            self.assertEqual(vars(r.world), vars(s.world))
+            def sim():
+                return Sim(FakeBrain(1, 0), d, agents=12, seed=2, area=60, models=["one", "two"])
 
-    async def test_world_runs_until_everyone_is_gone_and_resumes(self):
-        with tempfile.TemporaryDirectory() as d:
-            s = Sim(FakeBrain(delay=0), d, size=20, agents=4)
-            with self.assertRaisesRegex(AgentError, "Everyone is gone"):
-                for _ in range(1000):
+            async def go(s, turns):
+                for _ in range(turns):
                     await s.step()
-            self.assertEqual(sum(len(t["gone"]) for t in s.turns), len(s.world.born))
-            self.assertEqual(Sim(FakeBrain(), d).world.pos, {})
+            a = sim()
+            self.assertEqual(sorted(a.models.values()), ["one"] * 6 + ["two"] * 6)
+            asyncio.run(go(a, 4))
+            path = os.path.join(d, "things.json")
+            t = json.loads(json.dumps(THINGS))
+            t["items"]["rope"] = {"about": "Strong."}
+            t["recipes"].append({"makes": "rope", "from": {"fibre": 5}})
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(t, f)
+            before = a.prompt(next(iter(a.world.pos)))[0]
+            asyncio.run(go(a, 1))
+            self.assertEqual([v["turn"] for v in a.versions], [1, 5])
+            self.assertIn("rope", a.world.things["items"])
+            self.assertEqual(before, a.prompt(next(iter(a.world.pos)))[0])
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{ broken")
+            asyncio.run(go(a, 1))
+            self.assertIn("not taken in", a.snapshot()["error"])
+            with open(os.path.join(d, "turns.jsonl"), "a") as f:  # a turn that never finished
+                f.write(json.dumps({"turn": 7}) + "\n")
+            b = sim()
+            self.assertEqual((b.world.turn, len(b.turns), b.history, b.models), (7, 6, a.history, a.models))
+            self.assertEqual(json.dumps(b.world.save()), json.dumps(a.world.save()))
+            b.world.step({})
+            asyncio.run(go(sim(), 1))
+            json.dumps(b.snapshot())
 
-    @mock.patch.dict("world.ENERGY", wait=.5)  # nobody eats here, and they must live until the night
-    async def test_family_at_night_resumes(self):
+    def test_children_get_a_model_and_a_prompt(self):
         with tempfile.TemporaryDirectory() as d:
-            class Parents(FakeBrain):
-                async def think(self, blocks, name):
-                    a, b = list(s.world.pos)[:2]
-                    (ax, ay), (bx, by) = s.world.pos[a], s.world.pos[b]
-                    way = lambda x, y, u, v: "right" if u > x else "left" if u < x else "down" if v > y else "up"
-                    near = abs(ax - bx) + abs(ay - by) == 1
-                    tool, args = "wait", {}
-                    if s.world.is_night():
-                        tool = "sleep"
-                    elif name in (a, b) and not s.world.parents and (near or name == a):
-                        tool = "have_child" if near else "move"
-                        args = {"direction": way(ax, ay, bx, by) if name == a else way(bx, by, ax, ay)}
-                    return {"tool_calls": [{"function": {"name": tool, "arguments": json.dumps(args)}}]}, {"cost": 1}
-            s = Sim(Parents(delay=0), d, size=12, agents=3, seed=1)
-            for _ in range(90):
-                await s.step()
-            self.assertEqual(len(s.world.pos), 4)
-            child = list(s.world.parents)[0]
+            s = Sim(FakeBrain(1, 0), d, agents=2, seed=2, area=60, models=["one", "two"])
+            a, b = s.world.pos
+            s.world.pos = {a: (500, 500), b: (501, 500)}
+            s.world._make_land(s.world.pos.values(), 42)
+            for p in [(x, y) for x in range(495, 506) for y in range(495, 506)]:
+                s.world.ground.pop(p, None)
+                s.world.plants.pop(p, None)
+            s.pending = {n: {"tool_calls": [{"function": {"name": "have_child", "arguments": json.dumps({"direction": way})}}]}
+                         for n, way in ((a, "right"), (b, "left"))}
+            asyncio.run(s.step())
+            child = next(iter(s.world.parents))
+            self.assertIn(s.models[child], ("one", "two"))
             self.assertIn("You are the child of", s.prompt(child)[0]["text"])
-            self.assertEqual((s.turns[-1]["asleep"], s.turns[-1]["acts"]), (sorted(s.world.pos), {}))
-            self.assertEqual(vars(Sim(Parents(), d).world), vars(s.world))
-
-    async def test_old_run_gets_farming_from_now_on(self):
-        with tempfile.TemporaryDirectory() as d:
-            s = Sim(FakeBrain(seed=3, delay=0), d, size=30)
-            s.world.farming_from = math.inf
-            for _ in range(12):
-                await s.step()
-            meta = json.load(open(d + "/meta.json", encoding="utf-8"))
-            del meta["farming_from"]
-            json.dump(meta, open(d + "/meta.json", "w", encoding="utf-8"))
-            r = Sim(FakeBrain(seed=3, delay=0), d)
-            self.assertEqual((r.world.farming_from, r.world.pos, r.world.ground), (13, s.world.pos, s.world.ground))
-            self.assertIn("News", r.now("Anna")["you_saw"][-1])
-            for _ in range(12):
-                await r.step()
-            self.assertNotIn("News", str(r.now("Anna")))
-            self.assertIn("News", r.history["Anna"][12])
-            self.assertEqual(vars(Sim(FakeBrain(), d).world), vars(r.world))
-
-    async def test_failed_call_keeps_paid_answers(self):
-        class Flaky(FakeBrain):
-            calls = 0
-
-            async def think(self, blocks, name):
-                self.calls += 1
-                if self.calls == 3:
-                    raise AgentError("down")
-                m, u = await super().think(blocks, name)
-                return m, {**u, "cost": 1}
-        with tempfile.TemporaryDirectory() as d:
-            b = Flaky(delay=0)
-            s = Sim(b, d)
-            with self.assertRaises(AgentError):
-                await s.step()
-            self.assertEqual((s.world.turn, s.money), (1, 24))
-            await s.step()
-            self.assertEqual((s.world.turn, s.money, b.calls), (2, 25, 26))
-            self.assertEqual(Sim(FakeBrain(), d).money, 25)
-
-    def test_claude_code_output(self):
-        lines = [json.dumps(e) for e in (
-            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}]}},
-            {"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": "t1", "name": "mcp__world__shout", "input": {"text": "hej"}}]}},
-            {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": .5}}}},
-            {"type": "result", "subtype": "error_max_turns", "is_error": True, "usage": {
-                "input_tokens": 0, "cache_read_input_tokens": 1000000, "output_tokens": 100000}})]
-        m, u, week, error = parse_output(lines, "claude-sonnet-5-6")
-        self.assertEqual((parse_action(m), m["reasoning"], week, error), (do(voice=("shout", "hej")), "hm", .5, None))
-        self.assertAlmostEqual(u["cost"], 1.1)
-        self.assertIsNotNone(parse_output([], "x")[3])
-
-    def test_one_body_and_one_voice_tool_count(self):
-        call = lambda n, **a: {"function": {"name": n, "arguments": json.dumps(a)}}
-        m = {"tool_calls": [call("say", text="hi"), call("move", direction="up"), call("wait"), call("shout", text="no")]}
-        self.assertEqual(parse_action({"tool_calls": [call("give", direction="up", item="gold", amount=1), call("give", direction="up", item="ripe_food", amount="2")]}),
-                         do("give", direction="up", item="ripe_food", amount=2))
-        a = parse_action(m)
-        self.assertEqual(a, do("move", ("say", "hi"), direction="up"))
-        self.assertTrue(history_line({"turn": 1}, a).endswith('\n-> move up, say "hi"'))
-        self.assertEqual(parse_action({"content": "hm"}), do())
 
 
 if __name__ == "__main__":
