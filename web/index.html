@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%2379553a%22/%3E%3Cpath%20d%3D%22M0%2021q8-5%2016%200t16%200v4a7%207%200%200%201-7%207H7a7%207%200%200%201-7-7z%22%20fill%3D%22%232f6fa8%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%226.5%22%20fill%3D%22%23ffb52e%22%20stroke%3D%22%231a120b%22%20stroke-width%3D%222%22/%3E%3Ccircle%20cx%3D%2223%22%20cy%3D%2210%22%20r%3D%224.5%22%20fill%3D%22%238fd14f%22%20stroke%3D%22%231a120b%22%20stroke-width%3D%222%22/%3E%3C/svg%3E">
 <title>Agent world</title>
 <style>
 * { box-sizing: border-box; }
@@ -65,16 +65,32 @@ const color = i => THING[i] || `hsl(${hue(i)} 60% 60%)`; // things added later g
 const hue = n => { let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const noise = (x, y) => { let n = (x * 374761393 + y * 668265263) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
 const TILE = 24, KEY = 4194304, key = (x, y) => (x + 2097152) * KEY + y + 2097152, un = k => [Math.floor(k / KEY) - 2097152, k % KEY - 2097152];
-let decided = "", ground = new Map(), piles = new Map(), tiles = new Map(), known = new Set(); // squares by number; tiles: small pictures of the land, redrawn when something on them changes
+let decided = "", ground = new Map(), piles = new Map(), tiles = new Map(), fine = { 12: new Map(), 24: new Map(), 48: new Map() }, known = new Set(); // squares by number; tiles: small pictures of the land, redrawn when something on them changes
 const speech = a => a && a.voice;
 const tileKey = (x, y) => key(Math.floor(x / TILE), Math.floor(y / TILE));
 const paint = {}; const rgb = c => paint[c] ||= [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
-function setSquare(x, y, w) { const k = tileKey(x, y); w === "dirt" ? ground.delete(key(x, y)) : ground.set(key(x, y), w); tiles.delete(k); known.add(k); }
+function setSquare(x, y, w) { const k = tileKey(x, y); w === "dirt" ? ground.delete(key(x, y)) : ground.set(key(x, y), w); tiles.delete(k); for (const d of Object.values(fine)) d.delete(k); known.add(k); }
 function tile(tx, ty) { const k = key(tx, ty); let c = tiles.get(k); if (c) return c; // one pixel per square, scaled up without smoothing
   c = document.createElement("canvas"); c.width = c.height = TILE; const q = c.getContext("2d"), im = q.createImageData(TILE, TILE);
   for (let j = 0, i = 0; j < TILE; j++) for (let a = 0; a < TILE; a++, i += 4) { const x = tx * TILE + a, y = ty * TILE + j, w = ground.get(key(x, y)), n = .86 + .28 * noise(x, y);
     const v = rgb(w ? LAND[w] || FOOD[w]?.[0] || "#c060d0" : "#79553a"), m = w === "water" ? .94 + .1 * noise(x, y) : n; for (let b = 0; b < 3; b++) im.data[i + b] = v[b] * m; im.data[i + 3] = 255; }
   q.putImageData(im, 0, 0); if (tiles.size > 6000) tiles.clear(); tiles.set(k, c); return c; }
+const sprites = new Map();
+function sprite(what, size) { const k = what + size; let c = sprites.get(k); if (c) return c; // letters and pictures are slow to write, so each is written once
+  c = document.createElement("canvas"); c.width = c.height = Math.ceil(size * 1.4); const q = c.getContext("2d"); q.textAlign = "center"; q.textBaseline = "middle"; q.fillStyle = "#fff"; q.font = `${size}px "Segoe UI Emoji", sans-serif`;
+  q.fillText(what, c.width / 2, c.height / 2 + 1); sprites.set(k, c); return c; }
+function detail(tx, ty, p) { const k = key(tx, ty), all = fine[p]; let c = all.get(k); if (c) return c; // the same land with p pixels per square
+  if (budget <= 0) return null; budget--;
+  c = document.createElement("canvas"); c.width = c.height = TILE * p; const q = c.getContext("2d"); q.imageSmoothingEnabled = false; q.drawImage(tile(tx, ty), 0, 0, c.width, c.height);
+  for (let j = 0; j < TILE; j++) for (let i = 0; i < TILE; i++) { const w = ground.get(key(tx * TILE + i, ty * TILE + j)); if (!w || w === "water") continue; const x = i * p, y = j * p;
+    if (FOOD[w] || PIC[w]) { q.fillStyle = "#79553a"; q.fillRect(x, y, p, p); }
+    if (FOOD[w]) { const m = p * FOOD[w][1]; q.fillStyle = FOOD[w][0]; q.beginPath(); q.roundRect(x + m, y + m, p - 2 * m, p - 2 * m, p * .2); q.fill(); q.strokeStyle = "#2c4a14"; q.lineWidth = Math.max(.7, p / 24); q.stroke(); }
+    else if (PIC[w]) { const e = sprite(PIC[w], Math.round(p * .8)); q.drawImage(e, x + (p - e.width) / 2, y + (p - e.height) / 2); }
+    else if (w === "rock" || w === "stone_wall" || w === "wood_wall") { q.fillStyle = "rgba(255,255,255,.3)"; q.fillRect(x, y, p, p * .16); q.fillStyle = "rgba(0,0,0,.3)"; q.fillRect(x, y + p * .84, p, p * .16); } }
+  if (all.size > 6000 / p) all.delete(all.keys().next().value); all.set(k, c); return c; }
+let budget = 0; // how many detailed pictures may be made in one frame; the rest show the simple land and come in the next frames
+let covers = []; const measureCovers = () => { covers = ["stats", "side", "controls", "replay"].map(id => { const b = $(id).getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }); };
+const cards = new Map(), widths = new Map(), wraps = new Map();
 function free() { // the part of the window the panels don't cover
   const r = innerWidth > 800; return { w: innerWidth - (r ? 398 : 0), h: innerHeight - (r ? 150 : innerHeight * .34 + 422), top: r ? 72 : 324 }; }
 function fit() { const p = Object.values(turns.length ? turns.at(-1).pos : S.start), xs = p.map(q => q[0]), ys = p.map(q => q[1]); if (!p.length) return;
@@ -93,27 +109,37 @@ function wrap(text, width) { const lines = []; let line = "";
   for (const w of text.split(/\s+/)) { const next = line ? line + " " + w : w; if (g.measureText(next).width > width && line) { lines.push(line); line = w; } else line = next; }
   lines.push(line); if (lines.length > 4) { lines.length = 4; lines[3] += " …"; } return lines; }
 const BOX = 47, BOX_FONT = "600 14px system-ui, sans-serif";
-const boxW = n => { const f = g.font; g.font = BOX_FONT; const w = Math.max(100, g.measureText(n + " 100").width + 14); g.font = f; return w; };
+const boxW = n => { let w = widths.get(n); if (!w) { const f = g.font; g.font = BOX_FONT; w = Math.ceil(Math.max(100, g.measureText(n + " 100").width + 14)); g.font = f; widths.set(n, w); } return w; };
 const left = (n, what = "energy") => turns.length ? turns.at(-1)[what][n] : 100;
+function card(q, n, w, e, wa, low, b, hand, sleeping, chosen) { // the box above a person: drawn once, and again only when something in it changes
+    const x = w / 2 + 3, t = 3; q.font = BOX_FONT; q.textAlign = "center"; q.textBaseline = "middle";
+    q.fillStyle = "rgba(24,17,12,.92)"; q.strokeStyle = chosen ? "#ffd27a" : low ? "#e5654f" : "#7a614b"; q.lineWidth = chosen ? 2.5 : 1.2;
+    q.beginPath(); q.roundRect(x - w / 2, t, w, BOX, 6); q.fill(); q.stroke();
+    q.fillStyle = low ? "#ff9b8a" : "#fff"; q.fillText(sleeping ? `${n} z z z` : `${n} ${e}`, x, t + 11);
+    [[e, e <= 25 ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"], [wa, wa <= 25 ? "#e5654f" : "#5aa9e6"]].forEach(([v, c], i) => { // energy, then water
+      q.fillStyle = "#4a382b"; q.fillRect(x - w / 2 + 6, t + 20 + i * 6, w - 12, 4); q.fillStyle = c; q.fillRect(x - w / 2 + 6, t + 20 + i * 6, (w - 12) * Math.min(1, v / 100), 4); });
+    const from = x - S.slots * 11 / 2 + 1;
+    for (let i = 0; i < S.slots; i++) { const X = from + i * 11, s = b[i]; q.fillStyle = "#4a382b"; q.fillRect(X, t + 34, 9, 8);
+      if (s) { const h = PIC[s[0]] ? 8 : Math.max(2, Math.round(8 * s[1] / S.stack)); q.fillStyle = color(s[0]); q.fillRect(X, t + 42 - h, 9, h); }
+      if (i === hand) { q.strokeStyle = "#fff"; q.lineWidth = 1.5; q.strokeRect(X - .5, t + 33.5, 10, 9); } }
+}
 function draw() {
   requestAnimationFrame(draw); if (!S || !dirty) return; dirty = false;
-  const r = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  const r = Math.min(1.5, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
   if (cv.width !== Math.round(W * r) || cv.height !== Math.round(H * r)) { cv.width = Math.round(W * r); cv.height = Math.round(H * r); }
   g.setTransform(r, 0, 0, r, 0, 0); g.fillStyle = "#17120e"; g.fillRect(0, 0, W, H);
   g.imageSmoothingEnabled = false; const z = cam.z, X0 = Math.floor(cam.x - W / 2 / z), X1 = Math.ceil(cam.x + W / 2 / z), Y0 = Math.floor(cam.y - H / 2 / z), Y1 = Math.ceil(cam.y + H / 2 / z);
+  const px = z >= 28 ? 48 : z >= 14 ? 24 : z >= 7 ? 12 : 0; budget = 3;
   for (let ty = Math.floor(Y0 / TILE); ty <= Math.floor(Y1 / TILE); ty++) for (let tx = Math.floor(X0 / TILE); tx <= Math.floor(X1 / TILE); tx++) if (known.has(key(tx, ty))) {
-    const l = Math.floor(sx(tx * TILE)), t = Math.floor(sy(ty * TILE)); g.drawImage(tile(tx, ty), l, t, Math.floor(sx((tx + 1) * TILE)) - l, Math.floor(sy((ty + 1) * TILE)) - t); } // land nobody has been near yet stays dark
-  const pic = (what, x, y, size) => { g.font = `${size}px "Segoe UI Emoji", sans-serif`; g.fillStyle = "#fff"; g.fillText(what, x, y); };
+    const l = Math.floor(sx(tx * TILE)), t = Math.floor(sy(ty * TILE)), d = px && detail(tx, ty, px); if (px && !d) dirty = true; g.drawImage(d || tile(tx, ty), l, t, Math.floor(sx((tx + 1) * TILE)) - l, Math.floor(sy((ty + 1) * TILE)) - t); } // land nobody has been near yet stays dark
+  const pic = (what, x, y, size) => { const e = sprite(what, size > 40 ? 64 : size > 18 ? 32 : 16), k = size / (size > 40 ? 64 : size > 18 ? 32 : 16) * e.width; g.imageSmoothingEnabled = true; g.drawImage(e, x - k / 2, y - k / 2, k, k); };
   g.textAlign = "center"; g.textBaseline = "middle";
-  if (z >= 9) for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) { const w = ground.get(key(x, y)); if (!w || w === "water") continue; const px = sx(x), py = sy(y);
-    if (FOOD[w] || PIC[w]) { g.fillStyle = "#79553a"; g.fillRect(px, py, z + .5, z + .5); }
-    if (FOOD[w]) { const m = z * FOOD[w][1]; g.fillStyle = FOOD[w][0]; g.beginPath(); g.roundRect(px + m, py + m, z - 2 * m, z - 2 * m, z * .2); g.fill(); g.strokeStyle = "#2c4a14"; g.lineWidth = 1; g.stroke(); }
-    else if (PIC[w]) pic(PIC[w], px + z / 2, py + z / 2 + 1, z * .8);
-    else if (w === "rock" || w === "stone_wall" || w === "wood_wall") { g.fillStyle = "rgba(255,255,255,.3)"; g.fillRect(px, py, z, z * .16); g.fillStyle = "rgba(0,0,0,.3)"; g.fillRect(px, py + z * .84, z, z * .16); } }
   if (z >= 4) for (const [k, things] of piles) { const [x, y] = un(k); if (x < X0 || x > X1 || y < Y0 || y > Y1) continue; // things on the ground
     things.slice(0, 4).forEach(([i], n) => { g.fillStyle = color(i); g.strokeStyle = "#1a120b"; g.lineWidth = 1; g.beginPath(); g.arc(sx(x) + z * (n % 2 ? .7 : .3), sy(y) + z * (n > 1 ? .72 : .32), Math.max(1.5, z * .17), 0, 7); g.fill(); g.stroke(); }); }
   for (const [, kind, x, y] of turns.at(-1)?.animals || []) { if (x < X0 || x > X1 || y < Y0 || y > Y1) continue;
-    if (z >= 7) pic(PIC[kind] || "🐾", sx(x) + z / 2, sy(y) + z / 2 + 1, z * .9); else { g.fillStyle = BEAST[kind] || "#f4ead8"; g.fillRect(sx(x), sy(y), Math.max(2, z * .8), Math.max(2, z * .8)); } }
+    if (z >= 2.5) { const X = sx(x) + z / 2, Y = sy(y) + z / 2, big = Math.max(kind === "fish" ? 12 : 17, z * (kind === "bear" ? 1.9 : kind === "rabbit" || kind === "fish" ? 1.1 : 1.5)); // larger than life, so they can be seen
+      if (BEAST[kind] && kind !== "fish") { g.fillStyle = BEAST[kind]; g.beginPath(); g.arc(X, Y, big * .62, 0, 7); g.fill(); } else if (kind !== "fish") { g.fillStyle = "rgba(255,248,236,.75)"; g.beginPath(); g.arc(X, Y, big * .6, 0, 7); g.fill(); }
+      pic(PIC[kind] || "🐾", X, Y, big); } else { g.fillStyle = BEAST[kind] || "#f4ead8"; g.fillRect(sx(x), sy(y), Math.max(3, z), Math.max(3, z)); } }
   const live = turns === all, night = turns.length % (S.days.day + S.days.night) >= S.days.day, sight = night ? S.days.see_night : S.days.see_day;
   if (night) { g.fillStyle = "rgba(8,14,48,.5)"; g.fillRect(0, 0, W, H); }
   const at = places(), last = turns.at(-1) || {}, asleep = new Set(live ? S.asleep : last.asleep), hit = new Set(last.hit), acts = turns.length ? turns.at(-1).acts : {}, sel = $("who").value, size = Math.max(5, cam.z * .4), near = z >= 11, boxed = n => near || n === sel;
@@ -127,11 +153,13 @@ function draw() {
     if (ready.has(n)) { g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.arc(x, y, size + 3, 0, 7); g.stroke(); } } // has decided this turn
   g.font = "15px system-ui, sans-serif"; // a bubble is written out only where it covers nobody; otherwise a small mark
   const taken = Object.keys(at).filter(boxed).map(n => { const x = sx(at[n][0]), y = sy(at[n][1]); return [x - boxW(n) / 2, y - size - BOX - 7, x + boxW(n) / 2, y + size + 3]; });
-  for (const id of ["stats", "side", "controls", "replay"]) { const b = $(id).getBoundingClientRect(); taken.push([b.left, b.top, b.right, b.bottom]); }
+  taken.push(...covers);
   const mark = (x, y) => { g.fillStyle = "#fff8ec"; g.beginPath(); g.roundRect(x - 12, y - 15, 24, 15, 6); g.fill(); g.fillStyle = "#24180f"; g.fillText("…", x, y - 10); };
   for (const n of Object.keys(at).sort((a, b) => (b === sel) - (a === sel))) { const a = acts[n]; if (!speech(a) || !boxed(n)) { if (speech(a)) { g.fillStyle = "#fff8ec"; g.beginPath(); g.arc(sx(at[n][0]) + size, sy(at[n][1]) - size, 3, 0, 7); g.fill(); } continue; }
-    const x = sx(at[n][0]), y = sy(at[n][1]) - size - BOX - 9, lines = wrap((a.voice.tool === "say" ? "" : a.voice.tool + ": ") + a.voice.text, 220);
-    const w = Math.max(...lines.map(l => g.measureText(l).width)) + 20, h = lines.length * 20 + 12;
+    const x = sx(at[n][0]), y = sy(at[n][1]) - size - BOX - 9; if (x < -200 || x > W + 200 || y < -120 || y > H + 300) continue;
+    const text = (a.voice.tool === "say" ? "" : a.voice.tool + ": ") + a.voice.text; let done = wraps.get(text);
+    if (!done) { const l = wrap(text, 220); done = [l, Math.max(...l.map(q => g.measureText(q).width)) + 20]; if (wraps.size > 500) wraps.clear(); wraps.set(text, done); }
+    const [lines, w] = done, h = lines.length * 20 + 12;
     const spots = [[x - w / 2, y - h], [x + boxW(n) / 2 + 6, y + 8], [x - boxW(n) / 2 - 6 - w, y + 8], [x - w / 2, y + BOX + 2 * size + 16]];
     const spot = spots.find(([l, t]) => !taken.some(r => l < r[2] && l + w > r[0] && t < r[3] && t + h > r[1])) || (n === sel && spots[0]);
     if (!spot) { mark(x, y); continue; }
@@ -140,15 +168,9 @@ function draw() {
   g.font = BOX_FONT; // stats boxes last, so nothing hides them
   for (const n of Object.keys(at).filter(boxed)) { const x = sx(at[n][0]), w = boxW(n), t = sy(at[n][1]) - size - BOX - 5, e = left(n) ?? 100, wa = left(n, "water") ?? 100, low = Math.min(e, wa) <= 25;
     if (x + w < 0 || x - w > W || t > H || t + BOX < -size) continue;
-    g.fillStyle = "rgba(24,17,12,.92)"; g.strokeStyle = n === sel ? "#ffd27a" : low ? "#e5654f" : "#7a614b"; g.lineWidth = n === sel ? 2.5 : 1.2;
-    g.beginPath(); g.roundRect(x - w / 2, t, w, BOX, 6); g.fill(); g.stroke();
-    g.fillStyle = low ? "#ff9b8a" : "#fff"; g.fillText(asleep.has(n) ? `${n} z z z` : `${n} ${e}`, x, t + 11);
-    [[e, e <= 25 ? "#e5654f" : e <= 50 ? "#e8b84a" : "#8fd14f"], [wa, wa <= 25 ? "#e5654f" : "#5aa9e6"]].forEach(([v, c], i) => { // energy, then water
-      g.fillStyle = "#4a382b"; g.fillRect(x - w / 2 + 6, t + 20 + i * 6, w - 12, 4); g.fillStyle = c; g.fillRect(x - w / 2 + 6, t + 20 + i * 6, (w - 12) * Math.min(1, v / 100), 4); });
-    const b = last.bag?.[n] || [], hand = last.hand?.[n] ?? 0, from = x - S.slots * 11 / 2 + 1;
-    for (let i = 0; i < S.slots; i++) { const X = from + i * 11, s = b[i]; g.fillStyle = "#4a382b"; g.fillRect(X, t + 34, 9, 8);
-      if (s) { const h = PIC[s[0]] ? 8 : Math.max(2, Math.round(8 * s[1] / S.stack)); g.fillStyle = color(s[0]); g.fillRect(X, t + 42 - h, 9, h); }
-      if (i === hand) { g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.strokeRect(X - .5, t + 33.5, 10, 9); } }
+    const b = last.bag?.[n] || [], hand = last.hand?.[n] ?? 0, look = [e, wa, asleep.has(n), n === sel, hand, JSON.stringify(b), r].join();
+    let c = cards.get(n); if (!c || c.look !== look) { c = c || document.createElement("canvas"); c.look = look; c.width = (w + 6) * r; c.height = (BOX + 6) * r; cards.set(n, c); const q = c.getContext("2d"); q.setTransform(r, 0, 0, r, 0, 0); card(q, n, w, e, wa, low, b, hand, asleep.has(n), n === sel); }
+    g.drawImage(c, x - w / 2 - 3, t - 3, w + 6, BOX + 6);
     if (b[hand] && PIC[b[hand][0]]) { pic(PIC[b[hand][0]], x + size * .9, sy(at[n][1]) + size * .3, Math.max(14, size * 1.1)); g.font = BOX_FONT; } }
 }
 function entry(t, n) { const a = t.acts[n], li = document.createElement("li"), sm = document.createElement("small"), one = $("who").value;
@@ -177,7 +199,7 @@ function numbers() { const n = turns.length, live = turns === all, last = turns.
   $("time").max = all.length; $("time").value = n; $("shown").textContent = live ? "Live" : `Turn ${n + 1}`; $("time").setAttribute("aria-valuetext", live ? "Live" : `Turn ${n + 1}`); $("run").textContent = timer ? "Stop" : "Replay"; }
 function show(n) { // go to the moment after n turns; the last one is live
   const next = n >= all.length ? all : all.slice(0, Math.max(0, n)), step = next.length === turns.length + 1;
-  if (step) change(next.at(-1)); else { ground = new Map(start); piles = new Map(); tiles.clear(); next.forEach(change); }
+  if (step) change(next.at(-1)); else { ground = new Map(start); piles = new Map(); tiles.clear(); for (const d of Object.values(fine)) d.clear(); next.forEach(change); }
   turns = next; moved = step ? performance.now() : 0; if (step) addLog([next.at(-1)]); else addLog(next, true); if (turns === all) stop(); numbers(); dirty = true; }
 function stop() { clearInterval(timer); timer = 0; }
 async function poll() {
@@ -211,7 +233,7 @@ cv.onpointerup = e => { ptr.delete(e.pointerId); if (travel > 5 || !S) return; c
 cv.onpointercancel = e => ptr.delete(e.pointerId);
 cv.onkeydown = e => { const s = 60 / cam.z, k = { ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, -s], ArrowDown: [0, s] }[e.key];
   if (k) { cam.x += k[0]; cam.y += k[1]; dirty = true; } else if (e.key === "+") zoom(1.3); else if (e.key === "-") zoom(1 / 1.3); else if (e.key === "0") fit(); else return; e.preventDefault(); };
-addEventListener("resize", () => { dirty = true; }); poll(); draw();
+addEventListener("resize", () => { measureCovers(); dirty = true; }); measureCovers(); setInterval(measureCovers, 1000); poll(); draw();
 </script>
 </body>
 </html>

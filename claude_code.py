@@ -136,7 +136,7 @@ class ClaudeCodeBrain:
             "--no-session-persistence", "--max-turns", "1",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=self.cwd, env=self.env, creationflags=0x08000000 if os.name == "nt" else 0)  # no console window
+            cwd=self.cwd, env=self.env, creationflags=0x08004000 if os.name == "nt" else 0)  # no console window, and everything else on the computer goes first
         try:
             out, err = await asyncio.wait_for(p.communicate(text.encode("utf-8")), 120)
         except asyncio.TimeoutError:
