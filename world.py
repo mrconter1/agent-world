@@ -14,10 +14,13 @@ SPEECH_M = {"whisper": 1, "say": 10, "shout": 30}  # how far each carries, in me
 SEE_DAY, SEE_NIGHT = (30, 10), (5, 2)  # how far people, animals and water, and everything else, are visible
 SEE_BY_FIRE, FIRE_M = (15, 6), 6  # at night, this close to a fire; wild animals keep this far away from it
 DAY, NIGHT = 80, 20  # turns
-MAX_ENERGY = MAX_WATER = 100  # also what everyone starts with
+MAX_ENERGY = MAX_WATER = 100
+START = 60, 100  # the first people start with energy and water somewhere between these
+HEARD = 8  # in a crowd only this many voices, the nearest ones, can be made out
 PLANTS = ("small_food", "half_grown_food", "ripe_food")
 HARVEST_FOOD, HARVEST_SEEDS = 2, (1, 2)  # what a ripe plant gives; an unripe one gives nothing at all
 HALF_GROWN_AT, RIPE_AT = 30, 60  # a plant's age in turns; half of that on tilled soil
+SOIL_HARVESTS, SOIL_RESTS = 2, 200  # a square's soil is worn out after so many harvests, and for so many turns
 SEED_EVERY, SEEDS, SEED_M = 40, 3, 2  # a ripe plant's seeds; it withers with the last one
 TAKES_ROOT = .5  # the share of seeds that can grow at all; without it food would cover the world
 SLOTS, STACK = 8, 10  # each slot holds a stack of one kind
@@ -29,6 +32,7 @@ OFFER_TURNS = 3  # how many turns later an offer can still be accepted
 CHILD_ENERGY, PARENT_NEEDS, MAX_PEOPLE = 50, 50, 200
 MAX_AGE, START_AGES = 250, 100  # the first people start at different ages, from 0 to this
 CLUSTERS, LONE = 6, 60  # food plants from the start, per 100 x 100 meters: groups of 8 to 22, and single ones
+CROWD = 25  # people per 100 x 100 meters that this is meant for; where more start, there is as much more food
 CHUNK, NEAR = 24, 42  # land is made in squares of this size, as soon as somebody is this close
 ACTIVE = 45  # animals further than this from everyone stand still
 LISTED = 6  # at most this many of each kind of square are listed with position in what a person sees
@@ -112,11 +116,13 @@ def words(slots):
 
 
 class World:
-    def __init__(self, things, agents=100, seed=1, area=200):
+    def __init__(self, things, agents=100, seed=1, area=100):
         self.things, self.seed, self.turn, self.area = things, seed, 1, area
+        self.richer = max(1, agents * 10000 / area ** 2 / CROWD)  # how much more food there is where people start
         self.ground = {}  # (x, y) -> the kind of square; everything else is plain dirt
         self.plants = {}  # (x, y) -> the turn it sprouted
         self.tilled, self.piles, self.chests = set(), {}, {}  # piles and chests: (x, y) -> stacks
+        self.harvests, self.resting = {}, {}  # how often a square was harvested; when worn out soil is good again
         self.fires, self.regrow, self.worn = {}, {}, {}  # when it goes out; (when, what); share already broken
         self.chunks, self.animals, self.next_animal = set(), {}, 1
         names = make_names(agents)
@@ -131,7 +137,8 @@ class World:
             else:
                 raise ValueError("no room for everyone")
             self.pos[name] = p
-        self.energy, self.water = {n: MAX_ENERGY for n in names}, {n: MAX_WATER for n in names}
+        luck = random.Random(f"start:{seed}")
+        self.energy, self.water = {n: luck.randint(*START) for n in names}, {n: luck.randint(*START) for n in names}
         self.bag = {n: [None] * SLOTS for n in names}
         self.hand = {n: 0 for n in names}  # which slot
         self.knows = {n: [] for n in names}  # the things whose use they have been told
@@ -144,8 +151,8 @@ class World:
 
     # ---- saving
 
-    SQUARES = ("ground", "plants", "piles", "chests", "fires", "regrow", "worn")
-    PLAIN = ("seed", "turn", "area", "next_animal", "energy", "water", "bag", "hand", "knows", "born", "parents", "offers", "named")
+    SQUARES = ("ground", "plants", "piles", "chests", "fires", "regrow", "worn", "harvests", "resting")
+    PLAIN = ("seed", "turn", "area", "richer", "next_animal", "energy", "water", "bag", "hand", "knows", "born", "parents", "offers", "named")
 
     def save(self):
         return {**{k: getattr(self, k) for k in self.PLAIN}, **{k: [[*p, v] for p, v in getattr(self, k).items()] for k in self.SQUARES},
@@ -157,9 +164,9 @@ class World:
         w = cls.__new__(cls)
         w.things, w.events = things, []
         for k in cls.PLAIN:
-            setattr(w, k, state[k])
+            setattr(w, k, state.get(k, 1))
         for k in cls.SQUARES:
-            setattr(w, k, {(x, y): v for x, y, v in state[k]})
+            setattr(w, k, {(x, y): v for x, y, v in state.get(k, ())})
         w.pos = {n: tuple(p) for n, p in state["pos"].items()}
         w.tilled, w.chunks = {tuple(p) for p in state["tilled"]}, {tuple(c) for c in state["chunks"]}
         w.asleep, w.animals = set(state["asleep"]), {int(i): {**a, "p": tuple(a["p"])} for i, a in state["animals"].items()}
@@ -211,11 +218,12 @@ class World:
             if p not in self.ground:
                 self.plants[p] = self.turn - rng.randrange(RIPE_AT + SEED_EVERY * SEEDS)
                 self.ground[p] = self._stage(p)
-        for _ in range(often(CLUSTERS)):
+        richer = self.richer if 0 <= x0 + CHUNK // 2 < self.area + CHUNK // 2 and 0 <= y0 + CHUNK // 2 < self.area + CHUNK // 2 else 1
+        for _ in range(often(CLUSTERS * richer)):
             mx, my = rng.randrange(x0 + 5, x0 + CHUNK - 5), rng.randrange(y0 + 5, y0 + CHUNK - 5)
             for dx, dy in around(4)[:rng.randint(8, 22)]:
                 plant((mx + dx, my + dy))
-        for _ in range(often(LONE)):
+        for _ in range(often(LONE * richer)):
             plant(rng.choice(free) if free else (x0, y0))
         for kind, a in self.things["animals"].items():
             for _ in range(often(a["per_100m"])):
@@ -243,6 +251,10 @@ class World:
     def blocked(self, p, animal=False):
         s = self._square(p)
         return bool(s.get("blocks") or animal and s.get("people_only"))
+
+    def _swim(self, p):
+        """The energy it takes to swim to that square, or None where nobody swims."""
+        return self._square(p).get("swim")
 
     def _clear(self, p):
         """The square goes back to what it was before something stood there."""
@@ -443,9 +455,10 @@ class World:
         for n in using("wait"):
             ok[n] = True
         for n in using("sleep"):
-            ok[n] = night
-            if not night:
+            ok[n] = night and not self._swim(start[n])
+            if not ok[n]:
                 cost[n] = ENERGY["wait"]
+                notes[n] += ["You can't sleep in water"] if night else []
         for n in using("use"):
             ok[n], cost[n], note = self._use(n, target(n), rng)
             notes[n] += [note] if note else []
@@ -458,7 +471,7 @@ class World:
                 notes[n].append("There is nothing to eat in your hand")
         for n in using("drink"):
             s = self.held(n)
-            if any(self.ground.get((start[n][0] + dx, start[n][1] + dy)) == "water" for dx, dy in DIRECTIONS.values()):
+            if any(self.ground.get((start[n][0] + dx, start[n][1] + dy)) == "water" for dx, dy in REACH.values()):
                 ok[n] = True
             elif s and "holds" in items.get(s[0], {}) and s[2]:
                 s[2] -= 1
@@ -537,9 +550,9 @@ class World:
                     notes[n].append(f"The {a['kind']} got away")
             if ok[n] and tool.get("damage"):
                 notes[n] += [x for x in [self._wear(n)] if x]
-        stopped = {p for p in (target(n) for n in using("move")) if self.blocked(p) or p in beasts and p not in killed}
+        stopped = {p for p in (target(n) for n in using("move")) if self.blocked(p) and not self._swim(p) or p in beasts and p not in killed}
         for n in self._move({n: target(n) for n in using("move")}, start, at, stopped):
-            ok[n] = True
+            ok[n], cost[n] = True, self._swim(self.pos[n]) or cost[n]
         for n in using("pick_up"):
             pile, b = self.piles.get(start[n], []), acts[n]["body"]
             want = b["amount"]
@@ -600,7 +613,7 @@ class World:
             after = left - sum(d for d, _ in hurt.get(n, ()))
             self.energy[n], self.water[n] = min(MAX_ENERGY, max(0, after)), max(0, self.water[n] - 1)
             if after <= 0:
-                gone[n] = "of hunger" if left <= 0 else hurt[n][-1][1]
+                gone[n] = ("of exhaustion in the water" if self._swim(self.pos[n]) else "of hunger") if left <= 0 else hurt[n][-1][1]
             elif not self.water[n]:
                 gone[n] = "of thirst"
             elif self.age(n) + 1 >= MAX_AGE:
@@ -624,9 +637,10 @@ class World:
         out = {}
         for n in order:
             blind, (far, _) = n in dozing, self.sight(start[n])
+            voices = sorted((v for v in said if not blind and v[0] != n and self.carries(v[1], start[v[0]], start[n])),
+                            key=lambda v: (math.dist(start[v[0]], start[n]), v[0]))[:HEARD]
             out[n] = {"ok": ok[n], "done": done[n], "gone": n in gone, "heard": [
-                {"from": s, "how": how, "text": t} for s, how, t in said
-                if not blind and s != n and self.carries(how, start[s], start[n])], "saw": notes[n] + [
+                {"from": s, "how": how, "text": t} for s, how, t in voices], "saw": notes[n] + [
                 e["text"].format(*("you" if w == n else w for w in e["who"])) for e in self.events
                 if (n in e["who"] and (not blind or n in hurt)) or (not blind and any(
                     math.dist(start[n], p) <= far and self.visible(start[n], p, before) for p in e["at"]))]}
@@ -657,11 +671,19 @@ class World:
                 return True, 1, "It was not ripe. The plant is gone and gave nothing"
             self._get(n, "ripe_food", HARVEST_FOOD)
             self._get(n, "seed", rng.choice(HARVEST_SEEDS))
+            self.harvests[p] = self.harvests.get(p, 0) + 1
+            if self.harvests[p] >= SOIL_HARVESTS and "worn_out_soil" in self.things["squares"]:
+                del self.harvests[p]
+                self.tilled.discard(p)
+                self.ground[p], self.resting[p] = "worn_out_soil", self.turn + SOIL_RESTS
+                return True, 1, "The soil there is worn out now"
             return True, 1, None
         if kind == "water" and "holds" in tool:
             s[2] = tool["holds"]
             return True, 1, f"Your {name} is full"
-        if kind is None and tool.get("tills") and p not in self.piles:
+        if kind in (None, "worn_out_soil") and tool.get("tills") and p not in self.piles:
+            self.resting.pop(p, None)
+            self.harvests.pop(p, None)
             self.tilled.add(p)
             self.ground[p] = "tilled_soil"
             return True, 2, self._wear(n)
@@ -859,6 +881,10 @@ class World:
                     del self.regrow[p]
                 elif p in self.ground:
                     del self.regrow[p]
+        for p, until in list(self.resting.items()):
+            if self.turn >= until:
+                del self.resting[p]
+                self._clear(p)
         for p, until in list(self.fires.items()):
             if self.turn >= until or self.ground.get(p) is None:
                 for item, (low, high) in self._square(p).get("leaves", {}).items():

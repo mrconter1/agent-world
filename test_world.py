@@ -9,7 +9,7 @@ from agents import FakeBrain, build_prompt, parse_action
 from claude_code import parse_output
 from names import make_names
 from sim import Sim
-from world import (CHILD_ENERGY, DAY, HARVEST_FOOD, MAX_AGE, MAX_ENERGY, MAX_WATER, NIGHT, RIPE_AT, SLOTS, World, check_things, count)
+from world import (CHILD_ENERGY, DAY, HARVEST_FOOD, HEARD, MAX_AGE, MAX_ENERGY, MAX_WATER, NIGHT, RIPE_AT, SLOTS, SOIL_HARVESTS, SOIL_RESTS, START, World, check_things, count)
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "things.json"), encoding="utf-8") as f:
     THINGS = check_things(json.load(f))
@@ -26,13 +26,13 @@ def mv(d):
 def world(**pos):
     """An empty endless plain with these people on it."""
     w = World(THINGS, len(pos), 1, area=60)
-    for k in ("ground", "plants", "piles", "chests", "fires", "regrow", "worn", "animals"):
+    for k in ("ground", "plants", "piles", "chests", "fires", "regrow", "worn", "harvests", "resting", "animals"):
         getattr(w, k).clear()
     w._make_land = lambda *_: None
     for old, (new, p) in zip(list(w.pos), pos.items()):
         for d in (w.pos, w.energy, w.water, w.bag, w.hand, w.knows, w.born):
             d[new] = d.pop(old)
-        w.pos[new], w.born[new] = p, 1
+        w.pos[new], w.born[new], w.energy[new], w.water[new] = p, 1, MAX_ENERGY, MAX_WATER
     return w
 
 
@@ -134,6 +134,58 @@ class WorldTest(unittest.TestCase):
         self.assertEqual((w.ground[1, 0], w.ground[-1, 0]), ("ripe_food", "half_grown_food"))
         w.step({"A": do("use", direction="right")})
         self.assertEqual(w.ground[1, 0], "tilled_soil")
+
+    def test_swimming(self):
+        w = world(A=(0, 0), B=(0, 5))
+        w.ground.update({(1, 0): "water", (2, 0): "water", (1, 5): "water"})
+        w.energy["B"], w.water["A"] = 6, 50
+        r = w.step({"A": mv("right"), "B": mv("right")})
+        self.assertEqual((w.pos["A"], w.energy["A"]), ((1, 0), MAX_ENERGY - 6))
+        self.assertIn("you died of exhaustion in the water", r["B"]["saw"])
+        w.step({"A": mv("right")})
+        w.step({"A": mv("right")})
+        self.assertEqual((w.pos["A"], w.energy["A"]), ((3, 0), MAX_ENERGY - 14))
+        w.pos["A"], w.turn = (1, 0), DAY + 1
+        self.assertTrue(w.step({"A": do("drink")})["A"]["ok"])
+        self.assertEqual(w.water["A"], MAX_WATER)
+        self.assertFalse(w.step({"A": do("sleep")})["A"]["ok"])
+
+    def test_soil_wears_out_rests_and_a_hoe_mends_it(self):
+        for hoe in False, True:
+            w = world(A=(0, 0))
+            for i in range(SOIL_HARVESTS):
+                w.ground[1, 0], w.plants[1, 0] = "ripe_food", w.turn - RIPE_AT
+                w.step({"A": do("use", direction="right")})
+            self.assertEqual(w.ground[1, 0], "worn_out_soil")
+            bag(w, "A", seed=2, hoe=1)
+            self.assertFalse(w.step({"A": do("place", direction="right")})["A"]["ok"])
+            if hoe:
+                w.step({"A": do("use", slot=2, direction="right")})
+                self.assertEqual(w.ground[1, 0], "tilled_soil")
+            else:
+                w.turn += SOIL_RESTS
+                w.born["A"] = w.turn
+                w.step({})
+            self.assertTrue(w.step({"A": do("place", slot=1, direction="right")})["A"]["ok"])
+
+    def test_plants_never_lock_anyone_in(self):
+        w = world(A=(0, 0))
+        w.ground[1, 0], w.plants[1, 0] = "small_food", 1
+        self.assertTrue(w.step({"A": mv("right")})["A"]["ok"])
+        self.assertEqual(w.ground[1, 0], "small_food")
+
+    def test_start_differs_and_a_crowd_gets_more_food(self):
+        w = World(THINGS, 100, 1, 100)
+        for have in w.energy, w.water:
+            self.assertTrue(all(START[0] <= v <= START[1] for v in have.values()) and len(set(have.values())) > 20)
+        food = sum(0 <= x < 100 and 0 <= y < 100 for x, y in w.plants)
+        wide = World(THINGS, 100, 1, 200)
+        self.assertGreater(food, .6 * sum(0 <= x < 200 and 0 <= y < 200 for x, y in wide.plants))
+
+    def test_only_the_nearest_voices_are_heard_in_a_crowd(self):
+        w = world(**{f"P{i}": (i, 0) for i in range(12)})
+        r = w.step({n: do("wait", voice={"tool": "shout", "text": "Hi"}) for n in w.pos})
+        self.assertEqual([h["from"] for h in r["P0"]["heard"]], [f"P{i}" for i in range(1, HEARD + 1)])
 
     def test_tools_break_things_faster_and_wear_out(self):
         for tool, turns in (None, 6), ("axe", 2):

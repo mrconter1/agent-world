@@ -8,9 +8,9 @@ import random
 
 import aiohttp
 
-from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, HALF_GROWN_AT, HARVEST_FOOD, HARVEST_SEEDS, HIT_DAMAGE, LISTED, MAX_AGE,
+from world import (CHILD_ENERGY, DAY, DIRECTIONS, ENERGY, HALF_GROWN_AT, HARVEST_FOOD, HARVEST_SEEDS, HEARD, HIT_DAMAGE, LISTED, MAX_AGE,
                    MAX_ENERGY, MAX_PEOPLE, MAX_WATER, NIGHT, OFFER_TURNS, PARENT_NEEDS, REACH, RIPE_AT, SEE_DAY, SEE_NIGHT, SEED_EVERY,
-                   SEED_M, SEEDS, SLEEP_GIVES, SLOTS, SPEECH_M, STACK, TAKES_ROOT)
+                   SEED_M, SEEDS, SLEEP_GIVES, SLOTS, SOIL_HARVESTS, SOIL_RESTS, SPEECH_M, STACK, TAKES_ROOT)
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-5.6"
@@ -20,9 +20,15 @@ KEY_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
 # Claude needs some system text, and it always comes first. The real rules are in WIKI and WHO, first in the message.
 SYSTEM = "Choose your actions for this turn by calling the tools."
 
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "things.json"), encoding="utf-8") as _f:
+    SWIM = json.load(_f)["squares"]["water"]["swim"]
+
 WHO = f"""You are {{name}}, one of the people in the world that the wiki describes.{{birth}} You live for at most \
 {MAX_AGE} turns: when you are {MAX_AGE} turns old you die of old age, and so does everyone else. If your energy or your water reaches \
 0 you die earlier.
+
+**Your people** live on only through children. Nobody new ever comes from anywhere else. Everyone who lives now will be dead in \
+{MAX_AGE} turns, so if too few children are born, your people die out for good.
 
 **Your death is your own end.** "You" means you, the one who is reading this and choosing what to do, not a character that you \
 control. When {{name}} dies, you end. You will never get another turn, never think another thought and never do anything else, \
@@ -31,7 +37,10 @@ second try, and nobody can bring you back."""
 
 WIKI = f"""**The world** is flat, endless in every direction and made of one meter squares. Positions are [x, y]: right makes x larger, \
 left makes x smaller, down makes y larger, up makes y smaller. A square is plain dirt or holds something, such as water, rock, a tree, \
-tall grass, a clay bank or a food plant. Nobody can walk through water, rock, trees, walls, animals or other people. You can walk over the rest.
+tall grass, a clay bank or a food plant. Nobody can walk through rock, trees, walls, animals or other people. You can walk over everything else without harming it, \
+also over food plants of any size, tall grass and things on the ground, so plants never lock you in.
+
+**Swimming.** You can move onto water. Each water square you swim to costs {SWIM} energy instead of {ENERGY["move"]}. You can't sleep in water.
 
 **Turns.** Each turn everyone uses one body tool and, if they want, also one voice tool and select_slot. Everything happens at the \
 same time, so you see and hear what others did when the next turn starts. If several people want the same thing or the same \
@@ -41,7 +50,7 @@ square, one of them gets it at random. A body tool that fails costs the same ene
 Talking and select_slot are free.
 
 **Water.** You can hold at most {MAX_WATER} and lose 1 every turn, also while you sleep. A drink fills you up completely. Drink from a \
-water square directly up, down, left or right of you.
+water square directly up, down, left or right of you, or the one you swim in.
 
 **Slots.** You carry things in {SLOTS} slots, numbered from 1. Each slot holds a stack of up to {STACK} things of the same kind, some \
 things only 1. One slot is in your hand, and select_slot changes which one before anything else happens that turn. use, eat, place, give, \
@@ -65,12 +74,14 @@ Using a plant that is not ripe destroys it and gives you nothing. Eating a ripe_
 left standing also drops a seed by itself every {SEED_EVERY} turns, on a random square at most {SEED_M} squares away, and \
 {TAKES_ROOT:.0%} of those that land on plain dirt grow. After {SEEDS} seeds the plant withers and disappears.
 
+**Soil wears out.** After {SOIL_HARVESTS} harvests on the same square it becomes worn_out_soil, where nothing grows for {SOIL_RESTS} turns.
+
 **Animals** live here: rabbits, deer, sheep, boars, wolves, bears and fish. They behave like real ones. Some flee, some defend themselves, \
-and some hunt. Hitting one takes energy from it, and when it dies, what it leaves lies on its square. Animals can kill you.
+and some hunt. Hitting one takes energy from it, and when it dies, what it leaves lies on its square: raw_meat, which you can eat, and often things like hide, bone or wool. Animals can kill you.
 
 **Sight.** By day you see people, animals and water within {SEE_DAY[0]} meters, and everything else within {SEE_DAY[1]} meters. At night it is \
 {SEE_NIGHT[0]} and {SEE_NIGHT[1]} meters. You can't see through rock and walls, but you can hear through them. Of each kind of square you get \
-the {LISTED} nearest. You also see when people in view hit, give, trade, die or have a child.
+the {LISTED} nearest. In a crowd you make out only the {HEARD} nearest voices. You also see when people in view hit, give, trade, die or have a child.
 
 **Day and night.** {DAY} turns of day are followed by {NIGHT} turns of night.
 

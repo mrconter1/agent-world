@@ -17,7 +17,7 @@ import time
 from agents import AgentError, build_prompt, history_line, parse_action
 from world import DAY, NIGHT, SEE_DAY, SEE_NIGHT, SLOTS, STACK, World, check_things
 
-RULES = 10  # raise when an old conversation can't go on under new tools or rules
+RULES = 11  # raise when an old conversation can't go on under new tools or rules
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "things.json")
 ROUNDS = 3  # how many times those without an answer are asked again before the world pauses
 
@@ -66,7 +66,7 @@ def recipe_news(things):
 
 
 class Sim:
-    def __init__(self, brain, folder, agents=100, seed=1, limit=5.0, area=200, models=None):
+    def __init__(self, brain, folder, agents=100, seed=1, limit=5.0, area=100, models=None):
         self.brain, self.folder, self.limit = brain, folder, limit
         self.running, self.error, self.warning, self.pending = False, None, None, {}
         self.wake = asyncio.Event()

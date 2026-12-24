@@ -57,7 +57,7 @@ let S = null, all = [], turns = all, start = null, timer = 0, // all: every turn
    cam = { x: 50, y: 50, z: 8 }, fitted = false, moved = 0, dirty = true, limitTouched = false;
 const HEAR = { whisper: 1, say: 10, shout: 30 }, MOVE_MS = 350;
 const FOOD = { small_food: ["#4f8f3a", .34], half_grown_food: ["#a9c94a", .26], ripe_food: ["#ffb52e", .18] }; // color, and how far in from the edge of the square
-const LAND = { water: "#2f6fa8", rock: "#8d9198", tree: "#2f6b33", tall_grass: "#7f9a48", clay_bank: "#b5654a", tilled_soil: "#4b3222", stone_wall: "#c3c7cd", wood_wall: "#b98a55", door: "#d9a860", chest: "#e0b050", bed: "#d46a8c", campfire: "#ff7a2a" };
+const LAND = { water: "#2f6fa8", rock: "#8d9198", tree: "#2f6b33", tall_grass: "#7f9a48", clay_bank: "#b5654a", tilled_soil: "#4b3222", worn_out_soil: "#9c8f80", stone_wall: "#c3c7cd", wood_wall: "#b98a55", door: "#d9a860", chest: "#e0b050", bed: "#d46a8c", campfire: "#ff7a2a" };
 const THING = { ripe_food: "#ffb52e", seed: "#c98f5a", wood: "#a8743f", stone: "#b3b7bd", fibre: "#a9c94a", clay: "#c9705a", resin: "#e8a030", ash: "#777", hide: "#94643a", wool: "#f4f0e6", bone: "#e9dfc3", raw_meat: "#d9534f", raw_fish: "#7fb6d9", cooked_meat: "#9c4a22", cooked_fish: "#4f86a8" };
 const PIC = { rabbit: "🐇", deer: "🦌", sheep: "🐑", boar: "🐗", wolf: "🐺", bear: "🐻", fish: "🐟", tree: "🌳", tall_grass: "🌿", chest: "📦", bed: "🛏️", campfire: "🔥", door: "🚪", axe: "🪓", pickaxe: "⛏️", spear: "🔱", jug: "🏺", hoe: "🌾" };
 const BEAST = { wolf: "#ff5a4a", bear: "#ff5a4a", boar: "#ff9a5a", fish: "#a8d8f0" };

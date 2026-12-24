@@ -67,7 +67,7 @@ async def make(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--agents", type=int, default=100)
-    p.add_argument("--area", type=int, default=200, help="people start on a square this many meters wide")
+    p.add_argument("--area", type=int, default=100, help="people start on a square this many meters wide")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--model", help="with --plan: one or more, with commas between; people get them in turn")
     p.add_argument("--effort", default="low")

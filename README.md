@@ -1,10 +1,12 @@
 # Agent world
 
 A turn-based sandbox where every person is its own Claude, half of them Sonnet 5.6 and half Haiku 5.5.
-Version 10 (earlier rules are git tags `v1` to `v9`): 100 people spread at random over 200 x 200 meters of an endless land, one square = one meter.
+Version 11 (earlier rules are git tags `v1` to `v10`): 100 people spread at random over 100 x 100 meters of an endless land, one square = one meter.
 
 - **The rules** are the wiki that everyone gets in their prompt: `WIKI` in `agents.py`, with numbers from the top of `world.py`.
   In short: eat, drink, farm, gather, combine things, hunt, give, trade, hit, sleep at night, have children, and die at 0 energy, 0 water or 250 turns of age.
+- **New in version 11:** people start closer together with varied energy and water (as much food per person as before), can swim, hear only the 8 nearest
+  voices, soil wears out after 2 harvests and rests 200 turns unless a hoe mends it, meat gives more, and the prompt says that a people without children dies out.
 - **The land** is made from the seed when somebody comes near: lakes, rivers, ridges, forests, grass, clay, food plants and animals.
 - **Things, recipes and animals** are data in `things.json`. Everyone is told all recipes in their first turn.
   Each world has its own copy, `runs/<folder>/things.json`. Change it while the world runs and it is used from the next turn;
